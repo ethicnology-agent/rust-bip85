@@ -1,0 +1,22 @@
+[package]
+name = "bip85-ffi"
+version = "2.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+bip85 = { package = "bip85_extended", path = "../bip85" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+flutter_rust_bridge = "=2.13.0"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["dart-opaque", "rust-async", "wasm-start"] }
+wasm-bindgen = "=0.2.130"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(frb_expand)"]

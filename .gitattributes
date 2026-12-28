@@ -1,1 +1,2 @@
 * linguist-language=rust
+*.sh text eol=lf

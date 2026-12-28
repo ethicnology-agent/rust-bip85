@@ -1,0 +1,10 @@
+[package]
+name = "bip85-wasm-glue"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasm-bindgen-cli-support = "=0.2.130"
+
+[workspace]

@@ -1,0 +1,10 @@
+[package]
+name = "bip85-codegen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flutter_rust_bridge_codegen = "=2.13.0"
+
+[workspace]

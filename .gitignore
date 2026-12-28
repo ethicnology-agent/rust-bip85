@@ -1,3 +1,4 @@
-/target
-Cargo.lock
+target/
 .fvm/
+.dart_tool/
+packages/bip85_entropy/pubspec.lock
