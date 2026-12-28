@@ -1,0 +1,206 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DART_SDK: "3.14.3"
+
+jobs:
+  rust:
+    name: Rust tests and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup component add clippy rustfmt
+      - run: cargo test --locked -p bip85_extended
+      - run: cargo test --locked -p bip85-ffi
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo fmt --all -- --check
+
+  codegen:
+    name: FRB generation drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
+        with:
+          sdk: ${{ env.DART_SDK }}
+      - run: rustup component add rustfmt
+      - name: Prepare cargo expand without a global install
+        shell: bash
+        run: |
+          cargo install --root "$RUNNER_TEMP/bip85-codegen" --locked --version '=1.0.127' cargo-expand
+          echo "$RUNNER_TEMP/bip85-codegen/bin" >> "$GITHUB_PATH"
+      - run: dart pub get
+        working-directory: packages/bip85_entropy
+      - name: Regenerate and verify bindings
+        shell: bash
+        run: |
+          cargo run --locked --manifest-path tools/codegen/Cargo.toml -- "$PWD"
+          git diff --exit-code
+          test -z "$(git status --porcelain -- crates/bip85-ffi/src/frb_generated.rs \
+            packages/bip85_entropy/lib/src/frb_generated)"
+
+  native:
+    name: Native Build Hooks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
+        with:
+          sdk: ${{ env.DART_SDK }}
+      - name: Prepare the workspace Rust toolchain
+        run: rustup show
+      - name: Analyze and test the Git/path layout
+        working-directory: packages/bip85_entropy
+        shell: bash
+        run: |
+          dart pub get
+          dart analyze --fatal-infos --fatal-warnings
+          dart test
+      - name: Analyze and test the source archive outside the checkout
+        shell: bash
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch" || true' EXIT
+          stage="$scratch/stage"
+          unpacked="$scratch/unpacked"
+          mkdir "$unpacked"
+          ./tools/stage_dart_package.sh "$stage"
+          tar -czf "$scratch/bip85_entropy.tar.gz" -C "$stage" .
+          tar -xzf "$scratch/bip85_entropy.tar.gz" -C "$unpacked"
+          (
+            cd "$unpacked"
+            dart pub get
+            dart analyze --fatal-infos --fatal-warnings
+            dart test
+            # Pub warns about the intentional exact FRB and FRB hooks pins.
+            dart pub publish --dry-run --ignore-warnings
+          )
+
+  mobile:
+    name: Mobile Build Hook (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: aarch64-linux-android
+          - os: macos-latest
+            target: aarch64-apple-ios-sim
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      ANDROID_NDK_VERSION: "29.0.14206865"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
+        with:
+          sdk: ${{ env.DART_SDK }}
+      - name: Install the target for the workspace Rust toolchain
+        shell: bash
+        run: rustup target add "$RUST_TARGET"
+      - name: Install the pinned Android NDK
+        if: matrix.target == 'aarch64-linux-android'
+        shell: bash
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION"'
+      - run: dart pub get
+        working-directory: packages/bip85_entropy
+      - name: Build and inspect the mobile code asset
+        shell: bash
+        run: |
+          args=("$RUST_TARGET" "$RUNNER_TEMP/bip85-mobile")
+          if [[ "$RUST_TARGET" == aarch64-linux-android ]]; then
+            args+=("$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION")
+          fi
+          dart --packages=packages/bip85_entropy/.dart_tool/package_config.json \
+            tools/verify_build_hook_target.dart "${args[@]}"
+
+  web:
+    name: Single-threaded Wasm and Dart Web
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      CC_wasm32_unknown_unknown: clang-14
+      AR_wasm32_unknown_unknown: llvm-ar-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
+        with:
+          sdk: ${{ env.DART_SDK }}
+      - name: Install the audited C-to-Wasm toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-14 llvm-14
+          clang-14 --version
+          llvm-ar-14 --version
+          rustup target add wasm32-unknown-unknown
+      - name: Verify reproducible locked Wasm and glue across two source paths
+        shell: bash
+        run: |
+          ./tools/verify_wasm_reproducibility.sh "$RUNNER_TEMP/bip85-repro" "$RUNNER_TEMP/bip85-web"
+      - name: Compile both Dart Web backends
+        working-directory: packages/bip85_entropy
+        shell: bash
+        run: |
+          dart pub get
+          dart compile js -o "$RUNNER_TEMP/bip85-web/smoke.js" test/ci_web_smoke.dart
+          dart compile wasm -o "$RUNNER_TEMP/bip85-web/smoke.wasm" test/ci_web_smoke.dart
+      - name: Load both Dart Web builds in headless Chrome
+        shell: bash
+        run: |
+          cp tools/web_smoke_setup.js "$RUNNER_TEMP/bip85-web/"
+          cd "$RUNNER_TEMP/bip85-web"
+          cat > js.html <<'HTML'
+          <!doctype html><body><script src="./web_smoke_setup.js"></script>
+          <script defer src="./smoke.js"></script>
+          HTML
+          cat > wasm.html <<'HTML'
+          <!doctype html><body><script src="./web_smoke_setup.js"></script>
+          <script type="module">
+          import {compileStreaming} from './smoke.mjs';
+          const app = await compileStreaming(fetch('./smoke.wasm'));
+          const instance = await app.instantiate();
+          instance.invokeMain();
+          </script>
+          HTML
+          python3 -m http.server 8765 --bind 127.0.0.1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for page in js wasm; do
+            url="http://127.0.0.1:8765/$page.html"
+            curl --fail --silent --show-error --retry 5 --retry-connrefused "$url" > /dev/null
+            google-chrome --headless --no-sandbox --disable-dev-shm-usage \
+              --user-data-dir="$RUNNER_TEMP/chrome-$page" --virtual-time-budget=10000 \
+              --dump-dom "$url" | tee "$page.html.log"
+            grep -q 'data-bip85-smoke="passed"' "$page.html.log"
+          done
+      - name: Upload the Web bridge and checksums
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bip85-web
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/bip85-web/bip85_ffi.js
+            ${{ runner.temp }}/bip85-web/bip85_ffi_bg.wasm
+            ${{ runner.temp }}/bip85-web/SHA256SUMS
