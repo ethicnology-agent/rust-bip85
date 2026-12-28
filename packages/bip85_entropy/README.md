@@ -1,6 +1,6 @@
 # bip85_entropy
 
-Pure-Dart bindings for deterministic entropy from a BIP-32 extended private key, following [BIP-85 v2.1.1](https://github.com/bitcoin/bips/blob/79c931ea/bip-0085.mediawiki). See the [migration section](#migrating-to-200) when upgrading from `bip85_entropy` 1.0.3 or the legacy Cargokit plugin.
+Pure-Dart bindings for deterministic entropy from a BIP-32 extended private key, following [BIP-85 v2.1.1](https://github.com/bitcoin/bips/blob/79c931ea/bip-0085.mediawiki). See the [migration section](#migrating-to-210) when upgrading from `bip85_entropy` 1.0.3 or the legacy Cargokit plugin.
 
 ## Requirements and architecture
 
