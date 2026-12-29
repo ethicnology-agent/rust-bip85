@@ -7,6 +7,9 @@ sealed class Bip85Error {
   static Bip85Error fromWireCode(String code) => switch (code) {
     'NotInitialized' => const Bip85NotInitializedError(),
     'ConflictingInit' => const Bip85ConflictingInitError(),
+    'InvalidWasmUri' => const Bip85InvalidWasmUriError(),
+    'InitFailed' => const Bip85InitFailedError(),
+    'BridgePanic' => const Bip85BridgePanicError(),
     'InvalidRootKey' => const Bip85InvalidRootKeyError(),
     'UnsupportedKeyVersion' => const Bip85UnsupportedKeyVersionError(),
     'InvalidMasterKeyMetadata' => const Bip85InvalidMasterKeyMetadataError(),
@@ -47,6 +50,18 @@ final class Bip85NotInitializedError extends Bip85Error {
 
 final class Bip85ConflictingInitError extends Bip85Error {
   const Bip85ConflictingInitError() : super._('ConflictingInit');
+}
+
+final class Bip85InvalidWasmUriError extends Bip85Error {
+  const Bip85InvalidWasmUriError() : super._('InvalidWasmUri');
+}
+
+final class Bip85InitFailedError extends Bip85Error {
+  const Bip85InitFailedError() : super._('InitFailed');
+}
+
+final class Bip85BridgePanicError extends Bip85Error {
+  const Bip85BridgePanicError() : super._('BridgePanic');
 }
 
 final class Bip85InvalidRootKeyError extends Bip85Error {
@@ -182,12 +197,12 @@ final class Bip85Exception implements Exception {
   int get hashCode => code.hashCode;
 }
 
-const _maxHardenedIndex = 0x7fffffff;
-const _maxSyncDrngReadBytes = 1048576;
-const _maxSyncDiceRolls = 65536;
+const maxHardenedIndex = 0x7fffffff;
+const maxSyncDrngReadBytes = 1048576;
+const maxSyncDiceRolls = 65536;
 
 void checkHardenedU32(int value) {
-  if (value < 0 || value > _maxHardenedIndex) {
+  if (value < 0 || value > maxHardenedIndex) {
     throw const Bip85Exception(Bip85IndexOutOfRangeError());
   }
 }
@@ -198,9 +213,9 @@ void checkPositiveHardenedU32(int value) {
 }
 
 void checkDrngReadCount(int count) =>
-    _checkReadCount(count, _maxSyncDrngReadBytes);
+    _checkReadCount(count, maxSyncDrngReadBytes);
 
-void checkSyncDiceCount(int count) => _checkReadCount(count, _maxSyncDiceRolls);
+void checkSyncDiceCount(int count) => _checkReadCount(count, maxSyncDiceRolls);
 
 void _checkReadCount(int count, int maximum) {
   if (count < 0 || count > maximum) {

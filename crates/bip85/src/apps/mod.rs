@@ -33,8 +33,9 @@ pub fn derive(root: &Xpriv, path: &Bip85Path) -> Result<Bip85Output, Bip85Error>
         }
         Kind::Xprv { .. } => {
             let entropy = entropy()?;
-            let key = keys::format_xprv(&entropy, root.network)?;
-            Ok(Bip85Output::Xprv(keys::encode_xprv(&key)))
+            keys::format_xprv(&entropy, root.network)
+                .map(keys::encode_xprv)
+                .map(Bip85Output::Xprv)
         }
         Kind::Hex { num_bytes, .. } => {
             text::format_hex(entropy()?.as_ref(), num_bytes).map(Bip85Output::Hex)
@@ -45,8 +46,7 @@ pub fn derive(root: &Xpriv, path: &Bip85Path) -> Result<Bip85Output, Bip85Error>
         Kind::PasswordBase85 { length, .. } => {
             text::format_base85(entropy()?.as_ref(), length).map(Bip85Output::PasswordBase85)
         }
-        Kind::Nostr { .. } => keys::encode_validated_nsec(derive_nostr_bytes(root, path)?.as_ref())
-            .map(Bip85Output::Nostr),
+        Kind::Nostr { .. } => derive_nostr(root, path).map(Bip85Output::Nostr),
         Kind::Dice { sides, rolls, .. } => {
             dice::derive_dice_path(root, path, sides, rolls).map(Bip85Output::Dice)
         }

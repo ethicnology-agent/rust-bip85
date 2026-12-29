@@ -22,6 +22,7 @@ pub use apps::{
     derive_nostr_bytes, derive_nostr_from_indices, derive_password_base64, derive_password_base85,
     derive_wif, derive_xprv, derive_xprv_string, nsec_encode, open_dice,
 };
+pub use bitcoin;
 pub use drng::{Bip85Drng, open_drng};
 pub use error::Bip85Error;
 pub use path::{Bip85Path, Bip85PathKind};
@@ -30,6 +31,7 @@ pub use types::{
     Bip85GpgSubKey, Bip85Language, Bip85Mnemonic, Bip85Network, Bip85Output, Bip85WordCount,
     HardenedIndex,
 };
+pub use zeroize;
 
 pub const PURPOSE: u32 = 83_696_968;
 pub const MAX_HARDENED_INDEX: u32 = 0x7fff_ffff;

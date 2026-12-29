@@ -1,12 +1,12 @@
 # BIP-85 deterministic entropy
 
-Derive secrets for independent applications from a BIP-32 extended private key, following [BIP-85 v2.1.1](https://github.com/bitcoin/bips/blob/79c931ea/bip-0085.mediawiki). The v2 workspace unifies the Rust crate [`bip85_extended`](https://crates.io/crates/bip85_extended) and the pure-Dart [`bip85_entropy`](packages/bip85_entropy) package. Upgrading? See the [migration guide](#migration-guide-1x---210).
+Derive secrets for independent applications from a BIP-32 extended private key, following [BIP-85 v2.1.1](https://github.com/bitcoin/bips/blob/79c931ea/bip-0085.mediawiki). The v2 workspace unifies the Rust crate [`bip85_extended`](https://crates.io/crates/bip85_extended) and [`bip85_entropy`](https://github.com/ethicnology/rust-bip85/tree/master/packages/bip85_entropy), a Dart package without a Flutter SDK dependency. Upgrading? See the [migration guide](#migration-guide-1x---210).
 
 ## Architecture and platforms
 
-- [`crates/bip85`](crates/bip85) is the bridge-free Rust core. It handles path validation, entropy derivation, the SHAKE256 DRNG, and application formatting. The core forbids unsafe Rust in its own code but links C `libsecp256k1` through `rust-bitcoin`.
-- [`crates/bip85-ffi`](crates/bip85-ffi) adapts the core to `flutter_rust_bridge` with fixed-width wire values and opaque reader handles.
-- [`packages/bip85_entropy`](packages/bip85_entropy) exposes a synchronous Dart API after initialization, without a Flutter SDK dependency. Android, iOS, Linux, macOS, and Windows use Dart Native Build Hooks. Web (`dart2js` and `dart2wasm`) uses the same Rust implementation compiled to single-threaded Wasm, without a JavaScript crypto fallback or a `SharedArrayBuffer` requirement.
+- [`crates/bip85`](https://github.com/ethicnology/rust-bip85/tree/master/crates/bip85) is the bridge-free Rust core. It handles path validation, entropy derivation, the SHAKE256 DRNG, and application formatting. The core forbids unsafe Rust in its own code but links C `libsecp256k1` through `rust-bitcoin`.
+- [`crates/bip85-ffi`](https://github.com/ethicnology/rust-bip85/tree/master/crates/bip85-ffi) adapts the core to `flutter_rust_bridge` with fixed-width wire values and opaque reader handles.
+- [`packages/bip85_entropy`](https://github.com/ethicnology/rust-bip85/tree/master/packages/bip85_entropy) exposes a synchronous Dart API after initialization, without a Flutter SDK dependency. Android, iOS, Linux, macOS, and Windows use Dart Native Build Hooks. Web (`dart2js` and `dart2wasm`) uses the same Rust implementation compiled to single-threaded Wasm, without a JavaScript crypto fallback or a `SharedArrayBuffer` requirement.
 
 ## BIP-85 v2.1.1 applications
 
@@ -62,19 +62,20 @@ Future<void> startWeb() => Bip85.init(
 );
 ```
 
-Await initialization once in each isolate, including background isolates, before calling synchronous methods. On Web, host matching `bip85_ffi_bg.wasm` and `bip85_ffi.js` under the same directory; see the [Dart package README](packages/bip85_entropy/README.md#web-setup) for build and hosting details.
+Await initialization once in each isolate, including background isolates, before calling synchronous methods. On Web, host matching `bip85_ffi_bg.wasm` and `bip85_ffi.js` under the same directory; see the [Dart package README](https://github.com/ethicnology/rust-bip85/blob/master/packages/bip85_entropy/README.md#web-setup) for build and hosting details.
 
-Run [`./tools/verify_wasm_reproducibility.sh`](tools/verify_wasm_reproducibility.sh) to build path-remapped Wasm and JavaScript glue from two independent source paths and compare the resulting `SHA256SUMS` with CI for the same revision. Use [`./tools/stage_dart_package.sh`](tools/stage_dart_package.sh) to stage a publishable Dart source archive in an empty directory.
+Run [`./tools/verify_wasm_reproducibility.sh`](https://github.com/ethicnology/rust-bip85/blob/master/tools/verify_wasm_reproducibility.sh) to build path-remapped Wasm and JavaScript glue from two independent source paths and Cargo homes and compare the resulting `SHA256SUMS` with CI for the same revision. Use [`./tools/stage_dart_package.sh`](https://github.com/ethicnology/rust-bip85/blob/master/tools/stage_dart_package.sh) to stage a publishable Dart source archive in an empty directory.
 
 ## Migration guide (1.x -> 2.1.0)
 
 ### Rust: `bip85_extended` 1.1.0 to 2.1.0
 
 - Keep the `bip85_extended` dependency name, bump its version to `"2.1.0"`, and remove the old `mnemonic` and language feature flags. All 10 BIP-39 languages are always enabled. The word-count enum now includes 15 and 21 in addition to 12, 18 and 24.
+- The crate re-exports `bitcoin` and `zeroize` (`pub use bitcoin; pub use zeroize;`), but no longer re-exports `bip39`. Add your own `bip39` dependency if you need to name `bip39::Mnemonic` directly.
 - Stop passing `&Secp256k1` to derivation functions. Replace raw `bitcoin::bip32::DerivationPath` with `Bip85Path::parse` for strings or a typed constructor such as `Bip85Path::bip39`, `Bip85Path::xprv` or `Bip85Path::custom`. The old `derive` returned raw entropy; call `derive_entropy` for that, or the new `derive` for a typed `Bip85Output`.
-- Borrow from `Zeroizing` outputs rather than copying them unnecessarily. For example, `derive_entropy` returns `Zeroizing<[u8; 64]>`, and `derive_wif` and `derive_xprv_string` return `Zeroizing<String>`. `derive_xprv` returns an `Xpriv`; see [secret hygiene](#secret-hygiene) for the limits of clearing.
+- Borrow from `Zeroizing` outputs rather than copying them unnecessarily. For example, `derive_entropy` returns `Zeroizing<[u8; 64]>`, and `derive_wif` and `derive_xprv_string` return `Zeroizing<String>`. `Bip85Output::Dice(Zeroizing<Vec<u32>>)` holds the dice rolls. `derive_xprv` returns an `Xpriv`; see [secret hygiene](#secret-hygiene) for the limits of clearing.
 - Replace `drng::DRNG::new([u8; 64])` with `open_drng(&root, &path)` or, if you already have the entropy, `Bip85Drng::new(&seed)`, which takes `&Zeroizing<[u8; 64]>`. Successive reads continue the same stream.
-- `derive_xprv` keeps the starting key's network (`xprv` or `tprv`), and `derive_wif` uses the corresponding mainnet or testnet WIF prefix. If you stored a legacy mainnet encoding derived from a `tprv`, don't assume the new encoded string will match.
+- As in Rust 1.1.0, `derive_xprv` preserves the starting key's network (`xprv` or `tprv`), and `derive_wif` uses the corresponding mainnet or testnet WIF prefix.
 - New in BIP-85 v2.1.1 support: Dice (`89101'`, via `derive_dice` or `open_dice`), RSA and RSA-GPG paths (`828365'`, via `open_drng` or `derive_entropy`, not an RSA key generator), and official Nostr (`128002'`, with `identity >= 1` and `index >= 1`). A key derived under another Nostr application number cannot be recovered by swapping in `128002'`.
 
 Before (1.1.0, with an existing `Xpriv` called `root`):
@@ -102,6 +103,7 @@ let mut reader = Bip85Drng::new(&seed);
 - Before any synchronous calls, `await Bip85.init()` in **each isolate**, including background isolates and WorkManager entry points. On Web, pass `wasmUri` if you host the matching Wasm and JavaScript glue at a non-default location.
 - The `package:bip39_mnemonic` re-export is gone. Use `Bip85Mnemonic` with `Bip85Language` and `Bip85WordCount`. `words` and `sentence` are available; Japanese `sentence` uses U+3000, so compare `words` if migrating from a caller that joined them with ordinary spaces.
 - Replace `deriveFromRawPath` and `deriveFromHardenedPath` (which returned `String`) with `Bip85.deriveFromPath` or use `Bip85.derive` with a `Bip85Path`. Both return a sealed `Bip85Output`: match the variant and extract the value you need. Use `Bip85.deriveEntropy` for the raw 64-byte entropy instead of a formatted result.
+- Unlike Dart 1.0.3, `Bip85.deriveXprv` preserves the starting key's network. A `tprv` now yields a `tprv` instead of a mainnet `xprv`; verify any persisted output that depended on the previous encoding.
 - Official Nostr paths are `m/83696968'/128002'/<identity>'/<index>'`; identity and index both start at 1. There is no alias for the unmerged `9000'` draft. `Bip85.deriveNostr` gives a NIP-19 Bech32 `nsec`.
 
 Before (`bip85_entropy` 1.0.3):
@@ -140,6 +142,6 @@ Use the strict v2 path format for new records. For previously stored unhardened 
 
 The Rust core uses `Zeroizing` for its own intermediate 32-byte and 64-byte secret buffers, including child and Nostr secrets, HMAC output, and the DRNG seed buffer. On `Bip85Drng` drop, `sha3 0.10.9` with `zeroize` clears the 25 Keccak sponge lanes. The separate XOF `EagerBuffer` output block in `digest 0.10.7` is not cleared by that drop.
 
-This is best-effort local clearing, not end-to-end erasure. There is no erasure guarantee for `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state or dependency temporaries, FRB serialization buffers, Dart GC-managed `String` or `Uint8List` values, or copies on the JS heap or in Wasm linear memory. Do not log root keys, paths paired with secret material, or raw outputs; an ordinary string, byte buffer, or `Zeroizing` wrapper is not a redaction layer.
+This is best-effort local clearing, not end-to-end erasure. The internal bytes of `bip39::Mnemonic` are not zeroized. There is no erasure guarantee for `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state or dependency temporaries, FRB serialization buffers, Dart GC-managed `String` or `Uint8List` values, or copies on the JS heap or in Wasm linear memory. Do not log root keys, paths paired with secret material, or raw outputs; an ordinary string, byte buffer, or `Zeroizing` wrapper is not a redaction layer.
 
 Sponsored by [Bull Bitcoin](https://bullbitcoin.com).

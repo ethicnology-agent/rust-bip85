@@ -34,6 +34,8 @@ sealed class Bip85Path {
   Bip85Path._(this.applicationNumber, List<int> indices)
     : indices = List.unmodifiable(indices);
 
+  Bip85Path._fromSnapshot(this.applicationNumber, this.indices);
+
   factory Bip85Path.bip39({
     required Bip85Language language,
     required Bip85WordCount wordCount,
@@ -84,31 +86,36 @@ sealed class Bip85Path {
   /// Parses a rooted path or an application-relative path with explicit app.
   static Bip85Path parse(String path) {
     final rooted = path.startsWith('m/');
-    final segments = (rooted ? path.substring(2) : path).split('/').iterator;
-    if (!segments.moveNext()) {
-      throw const Bip85Exception(Bip85InvalidPathError());
+    var start = rooted ? 2 : 0;
+    int nextComponent() {
+      final slash = path.indexOf('/', start);
+      final end = slash < 0 ? path.length : slash;
+      final result = _parseComponent(path, start, end);
+      start = end + 1;
+      return result;
     }
-    final first = _parseComponent(segments.current);
+
+    final first = nextComponent();
     if (rooted != (first == _purpose)) {
       throw const Bip85Exception(Bip85InvalidPurposeError());
     }
 
     var applicationNumber = first;
     if (rooted) {
-      if (!segments.moveNext()) {
+      if (start > path.length) {
         throw const Bip85Exception(Bip85InvalidArityError());
       }
-      applicationNumber = _parseComponent(segments.current);
+      applicationNumber = nextComponent();
     }
     final indices = <int>[];
-    while (segments.moveNext()) {
+    while (start <= path.length) {
       if (indices.length == _maxApplicationIndices) {
         _checkArityEnvelope(
           _Application.fromNumber(applicationNumber),
           indices.length + 1,
         );
       }
-      indices.add(_parseComponent(segments.current));
+      indices.add(nextComponent());
     }
     return fromComponents(applicationNumber, indices);
   }
@@ -127,10 +134,12 @@ sealed class Bip85Path {
       throw const Bip85Exception(Bip85ReservedApplicationNumberError());
     }
     _checkArityEnvelope(application, indices.length);
-    for (final index in indices) {
+    final snapshot = List<int>.unmodifiable(indices);
+    _checkArityEnvelope(application, snapshot.length);
+    for (final index in snapshot) {
       checkHardenedU32(index);
     }
-    return switch ((application, indices)) {
+    return switch ((application, snapshot)) {
       (_Application.bip39, [final language, final words, final index]) =>
         Bip85Bip39Path._(
           Bip85Language.fromBip85Code(language),
@@ -160,7 +169,7 @@ sealed class Bip85Path {
       ),
       (_Application.rsa, [final keyBits, final index, final subKey]) =>
         Bip85RsaPath._(keyBits, index, Bip85GpgSubKey.fromCode(subKey)),
-      (null, _) => Bip85CustomPath._(applicationNumber, indices),
+      (null, _) => Bip85CustomPath._(applicationNumber, snapshot),
       _ => throw const Bip85Exception(Bip85InvalidArityError()),
     };
   }
@@ -273,7 +282,8 @@ final class Bip85RsaPath extends Bip85Path {
 }
 
 final class Bip85CustomPath extends Bip85Path {
-  Bip85CustomPath._(super.applicationNumber, super.indices) : super._();
+  Bip85CustomPath._(super.applicationNumber, super.indices)
+    : super._fromSnapshot();
 }
 
 void _checkArityEnvelope(_Application? application, int count) {
@@ -285,35 +295,35 @@ void _checkArityEnvelope(_Application? application, int count) {
   }
 }
 
-int _parseComponent(String component) {
-  if (component.isEmpty) throw const Bip85Exception(Bip85InvalidPathError());
-  final hardened = switch (component.codeUnitAt(component.length - 1)) {
+int _parseComponent(String path, int start, int end) {
+  if (start == end) throw const Bip85Exception(Bip85InvalidPathError());
+  final hardened = switch (path.codeUnitAt(end - 1)) {
     0x27 || 0x48 || 0x68 => true, // ASCII ', H, h.
     _ => false,
   };
-  final digitCount = hardened ? component.length - 1 : component.length;
-  if (digitCount == 0 || (digitCount > 1 && component.codeUnitAt(0) == 0x30)) {
+  final digitEnd = hardened ? end - 1 : end;
+  if (start == digitEnd ||
+      (digitEnd - start > 1 && path.codeUnitAt(start) == 0x30)) {
     throw const Bip85Exception(Bip85InvalidPathError());
   }
-  for (var i = 0; i < digitCount; i++) {
-    final digit = component.codeUnitAt(i);
-    if (digit < 0x30 || digit > 0x39) {
+
+  var value = 0;
+  var overflow = false;
+  for (var i = start; i < digitEnd; i++) {
+    final digit = path.codeUnitAt(i) - 0x30;
+    if (digit < 0 || digit > 9) {
       throw const Bip85Exception(Bip85InvalidPathError());
+    }
+    // Continue checking grammar after overflow, but keep arithmetic exact on
+    // both the VM and Web.
+    if (!overflow) {
+      value = value * 10 + digit;
+      overflow = value > maxHardenedIndex;
     }
   }
   if (!hardened) throw const Bip85Exception(Bip85NonHardenedIndexError());
-
-  // Check before parsing so neither VM int overflow nor JavaScript rounding
-  // can turn an oversized decimal component into a valid hardened index.
-  const maximum = '2147483647';
-  if (digitCount > maximum.length) {
-    throw const Bip85Exception(Bip85IndexOutOfRangeError());
-  }
-  final digits = component.substring(0, digitCount);
-  if (digitCount == maximum.length && digits.compareTo(maximum) > 0) {
-    throw const Bip85Exception(Bip85IndexOutOfRangeError());
-  }
-  return int.parse(digits);
+  if (overflow) throw const Bip85Exception(Bip85IndexOutOfRangeError());
+  return value;
 }
 
 int _checkLength(int length, int min, int max) {

@@ -4,6 +4,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart'
     show ExternalLibrary;
 
 import 'frb_generated/frb_generated.dart';
+import 'models/errors.dart';
 
 final class _NativeAssetLibrary implements ExternalLibrary {
   @override
@@ -15,8 +16,20 @@ final class _NativeAssetLibrary implements ExternalLibrary {
   final String debugInfo = 'Native Assets: bip85_entropy';
 }
 
-Uri? normalizeWasmUri(Uri? wasmUri) => wasmUri?.normalizePath();
+Object? normalizeInitPolicy(
+  Uri? wasmUri, {
+  required bool allowCrossOriginWasm,
+}) => null;
 
-Future<void> initBridge(Uri? wasmUri) async {
-  await RustLib.init(externalLibrary: _NativeAssetLibrary());
+Future<void> initBridge(
+  Uri? wasmUri, {
+  required bool allowCrossOriginWasm,
+}) async {
+  try {
+    await RustLib.init(externalLibrary: _NativeAssetLibrary());
+  } on Bip85Exception {
+    rethrow;
+  } catch (_) {
+    throw const Bip85Exception(Bip85InitFailedError());
+  }
 }

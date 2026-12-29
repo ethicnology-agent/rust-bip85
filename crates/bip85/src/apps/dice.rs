@@ -51,13 +51,13 @@ impl Bip85DiceReader {
     }
 
     /// Returns up to `max_count` rolls without emitting more than the original path requested.
-    pub fn read_rolls(&mut self, max_count: u32) -> Result<Vec<u32>, Bip85Error> {
+    pub fn read_rolls(&mut self, max_count: u32) -> Result<Zeroizing<Vec<u32>>, Bip85Error> {
         if max_count > MAX_SYNC_DICE_ROLLS {
-            return Err(Bip85Error::RollCountExceedsSyncLimit);
+            return Err(Bip85Error::ReadLimitExceeded);
         }
         let count = max_count.min(self.remaining);
-        let capacity = usize::try_from(count).map_err(|_| Bip85Error::RollCountExceedsSyncLimit)?;
-        let mut rolls = Vec::with_capacity(capacity);
+        let capacity = usize::try_from(count).map_err(|_| Bip85Error::ReadLimitExceeded)?;
+        let mut rolls = Zeroizing::new(Vec::with_capacity(capacity));
         let mut bytes = Zeroizing::new([0_u8; 4]);
         while rolls.len() < capacity {
             let sample = bytes
@@ -90,7 +90,7 @@ pub fn derive_dice(
     sides: u32,
     rolls: u32,
     index: u32,
-) -> Result<Vec<u32>, Bip85Error> {
+) -> Result<Zeroizing<Vec<u32>>, Bip85Error> {
     let path = Bip85Path::dice(sides, rolls, index)?;
     derive_dice_path(root, &path, sides, rolls)
 }
@@ -100,7 +100,7 @@ pub(super) fn derive_dice_path(
     path: &Bip85Path,
     sides: u32,
     rolls: u32,
-) -> Result<Vec<u32>, Bip85Error> {
+) -> Result<Zeroizing<Vec<u32>>, Bip85Error> {
     if rolls > MAX_SYNC_DICE_ROLLS {
         return Err(Bip85Error::RollCountExceedsSyncLimit);
     }

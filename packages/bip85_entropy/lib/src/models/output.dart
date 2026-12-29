@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'errors.dart';
 import 'types.dart';
 
 sealed class Bip85Output {
@@ -117,7 +118,9 @@ final class Bip85NostrOutput extends Bip85Output {
 }
 
 final class Bip85DiceOutput extends Bip85Output {
-  /// Caller-owned buffer. Mutating it changes equality and the hash code.
+  /// Caller-owned mutable buffer. Mutating or wiping it changes `==` and
+  /// `hashCode`. Do not mutate it while this output is in a [Set] or used
+  /// as a [Map] key.
   final Uint32List rolls;
 
   const Bip85DiceOutput(this.rolls);
@@ -134,10 +137,16 @@ final class Bip85DiceOutput extends Bip85Output {
 }
 
 final class Bip85CustomEntropyOutput extends Bip85Output {
-  /// Caller-owned buffer. Mutating it changes equality and the hash code.
+  /// Caller-owned mutable buffer. Mutating or wiping it changes `==` and
+  /// `hashCode`. Do not mutate it while this output is in a [Set] or used
+  /// as a [Map] key.
   final Uint8List entropy;
 
-  const Bip85CustomEntropyOutput(this.entropy);
+  Bip85CustomEntropyOutput(this.entropy) {
+    if (entropy.length != 64) {
+      throw const Bip85Exception(Bip85InvalidLengthError());
+    }
+  }
 
   @override
   bool operator ==(Object other) =>

@@ -31,7 +31,11 @@ Future<Uint8List> deriveRawEntropy(String encodedRoot) async {
 
 ### Web setup
 
-Serve matching `bip85_ffi.js` and `bip85_ffi_bg.wasm` from the same directory, with the Wasm file served as `application/wasm`. Use the artifacts and SHA-256 checksums built from the same source revision as the Dart package; use same-origin hosting where possible. The loader resolves the JavaScript glue relative to the Wasm URI. The default `./bip85_ffi_bg.wasm` is relative to the page. Once initialization starts, concurrent calls must select the same Wasm URI. If the Wasm fetch fails after the glue loads, retry with the same URI; selecting another location requires reloading the page.
+Serve matching `bip85_ffi.js` and `bip85_ffi_bg.wasm` from the same directory, with the Wasm file served as `application/wasm`. Use the artifacts and SHA-256 checksums from the same revision as the Dart package. The loader resolves `wasmUri` (default `./bip85_ffi_bg.wasm`) against `document.baseURI`, and resolves the matching JavaScript glue alongside it. The resolved HTTP(S) Wasm URI cannot contain credentials, a query, or a fragment and must name a non-empty `*_bg.wasm` stem.
+
+The resolved URI must match `window.location.origin` by default, even if `<base href>` points to another origin. Set `allowCrossOriginWasm: true` only for a trusted origin serving both artifacts: this loads JavaScript from that origin, and the Wasm response must permit the fetch through CORS. Native builds ignore both Web options.
+
+Concurrent and repeated calls must use the same resolved URI and cross-origin flag. If the Wasm fetch fails after the glue loads, retry with the same options. A Web Worker has no `window`/`document` and cannot use this loader. After a DDC hot restart, reload the page before initializing again: an existing glue initializer is not assumed to belong to the restarted Dart code.
 
 ```dart
 import 'package:bip85_entropy/bip85_entropy.dart';
@@ -41,13 +45,19 @@ Future<void> initializeBip85() => Bip85.init(
 );
 ```
 
-To reproduce CI's path-remapped bridge files from the same revision, install the pinned Rust toolchain, the `wasm32-unknown-unknown` Rust target, and Clang 14 with LLVM's `llvm-ar-14`. From the repository root, run:
+To reproduce CI's path-remapped bridge files from the same revision, install the pinned Rust toolchain, the `wasm32-unknown-unknown` Rust target, Python 3, and Clang 14 with LLVM's `llvm-ar-14`. From the repository root, run:
 
 ```sh
 ./tools/verify_wasm_reproducibility.sh /path/to/empty-scratch /path/to/artifacts
 ```
 
-The script verifies that independent builds produce identical Wasm and JavaScript glue. Compare the emitted `SHA256SUMS` with the CI artifact for the same revision.
+From the downloaded package root, run the archived script instead:
+
+```sh
+./rust/tools/verify_wasm_reproducibility.sh /path/to/empty-scratch /path/to/artifacts
+```
+
+Keep the scratch and artifact directories separate and non-nested. The script checks that both builds, using separate source paths and Cargo homes, produce identical Wasm and glue without machine-specific paths. Compare the emitted `SHA256SUMS` with the CI artifact for the same revision.
 
 ## Migrating to 2.1.0
 
@@ -55,6 +65,7 @@ The script verifies that independent builds produce identical Wasm and JavaScrip
 - Replace legacy `LibBip85.init()` with `await Bip85.init()` in **every isolate**, including background isolates. On Web, pass the optional `wasmUri` if using a custom asset directory.
 - The `package:bip39_mnemonic` re-export is gone. Use `Bip85Mnemonic` (`words`, `sentence`, `language`, `wordCount`) and the `Bip85Language` and `Bip85WordCount` enums. Japanese `sentence` uses U+3000; compare `words` if the predecessor used a different separator.
 - Replace string-returning `deriveFromRawPath` / `deriveFromHardenedPath` with `Bip85.deriveFromPath` or `Bip85.derive` with a typed `Bip85Path`. Both return a sealed `Bip85Output`. Use `Bip85.deriveEntropy` for raw entropy, or a dedicated method such as `Bip85.deriveMnemonic` when the application is known.
+- Unlike Dart 1.0.3, `deriveXprv` preserves the source network: a `tprv` now yields a `tprv`. Verify persisted results that depended on the old mainnet encoding.
 - Official Nostr uses `m/83696968'/128002'/<identity>'/<index>'` with both indices at least 1. There is no `9000'` alias, and changing the application number changes the key.
 
 ```dart
@@ -79,11 +90,11 @@ final sentence = switch (output) {
 
 ## Release staging
 
-From the repository root, use the canonical `./tools/stage_dart_package.sh /path/to/empty-stage` command. It copies the Dart package and the locked Rust source workspace without build output. Run `dart pub publish --dry-run --ignore-warnings` in the staged directory before `dart pub publish`; the dry run permits warnings about the intentional exact FRB and FRB hooks pins.
+From the repository root, use the canonical `./tools/stage_dart_package.sh /path/to/empty-stage` command. It stages only tracked files from the Dart package, locked Rust source workspace and Web builder. It rejects changes to those paths unless `--allow-dirty` is explicitly used for local testing. Run `dart pub publish --dry-run --ignore-warnings` in the staged directory before `dart pub publish`; the dry run permits warnings about the intentional exact FRB and FRB hooks pins.
 
 ## Errors
 
-`Bip85Exception.error` is a sealed `Bip85Error` with 30 subclasses. Match by type (for example, `Bip85ConflictingInitError`) or by its stable `code`. Bridge panics surfaced as `Bip85HandlePoisonedError` do not include the original panic text.
+`Bip85Exception.error` is a sealed `Bip85Error` with 33 subclasses. Match by type (for example, `Bip85ConflictingInitError`) or by its stable `code`. Initialization failures use `Bip85InvalidWasmUriError`, `Bip85InitFailedError` or `Bip85ConflictingInitError`. Bridge panic errors and poisoned-handle errors do not include the original panic text.
 
 ## BIP-85 v2.1.1 applications
 
@@ -110,4 +121,4 @@ Use `m/83696968'/<app>'/<child>'[/...]`. Compatibility extensions accept `h` and
 
 The Rust core wraps its own intermediate 32-byte and 64-byte secret buffers in `Zeroizing`. When `Bip85Drng` drops, `sha3 0.10.9` with `zeroize` clears the 25 Keccak sponge lanes, not the XOF `EagerBuffer` output block in `digest 0.10.7`.
 
-Local buffer clearing does not provide end-to-end erasure. `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state and dependency temporaries, FRB serialization buffers, Dart GC-managed `String` and `Uint8List` values, and JS heap or Wasm linear-memory copies are not guaranteed erased. Do not log root keys or derived secrets, including raw strings or byte arrays.
+Local buffer clearing does not provide end-to-end erasure. The internal bytes of `bip39::Mnemonic` are not zeroized. `Bip85CustomEntropyOutput.entropy` (64 bytes) and `Bip85DiceOutput.rolls` are mutable buffers that callers can wipe. Wiping or mutating them changes the output's equality and hash code, so do not mutate these outputs while in a set or used as map keys. `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state and dependency temporaries, FRB serialization buffers, Dart GC-managed `String` and `Uint8List` values, and JS heap or Wasm linear-memory copies are not guaranteed erased. Do not log root keys or derived secrets, including raw strings or byte arrays.

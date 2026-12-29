@@ -2,7 +2,7 @@ use bitcoin::{
     base58,
     bip32::{ChildNumber, Fingerprint, Xpriv},
     hashes::{Hash, HashEngine, Hmac, HmacEngine, sha512},
-    secp256k1::Scalar,
+    secp256k1::{Scalar, SecretKey},
 };
 use zeroize::Zeroizing;
 
@@ -80,25 +80,81 @@ fn derive_child_secret(root: &Xpriv, path: &Bip85Path) -> Result<Zeroizing<[u8; 
         hmac.input(child_secret_bytes.as_ref());
         hmac.input(&child_number.to_be_bytes());
         let output = Zeroizing::new(Hmac::from_engine(hmac).to_byte_array());
-        let (left, right) = output
-            .split_first_chunk::<32>()
-            .ok_or(Bip85Error::Bip32DerivationFailed)?;
-        let tweak_bytes = Zeroizing::new(*left);
-        // Xpriv::derive_priv expects these secp operations to succeed. Surface an invalid child instead of panicking or silently deriving another index.
-        let tweak =
-            Scalar::from_be_bytes(*tweak_bytes).map_err(|_| Bip85Error::Bip32DerivationFailed)?;
-        secret = secret
-            .add_tweak(&tweak)
-            .map_err(|_| Bip85Error::Bip32DerivationFailed)?;
-        chain.copy_from_slice(right);
+        let child = apply_hardened_tweak(secret, &output);
+        secret.non_secure_erase();
+        let (child_secret, child_chain) = child?;
+        secret = child_secret;
+        chain = Zeroizing::new(child_chain);
     }
 
-    Ok(Zeroizing::new(secret.secret_bytes()))
+    let bytes = Zeroizing::new(secret.secret_bytes());
+    secret.non_secure_erase();
+    Ok(bytes)
+}
+
+fn apply_hardened_tweak(
+    mut secret: SecretKey,
+    hmac_output: &[u8; 64],
+) -> Result<(SecretKey, [u8; 32]), Bip85Error> {
+    let result = (|| {
+        let (left, right) = hmac_output
+            .split_first_chunk::<32>()
+            .ok_or(Bip85Error::Bip32DerivationFailed)?;
+        let right: &[u8; 32] = right
+            .try_into()
+            .map_err(|_| Bip85Error::Bip32DerivationFailed)?;
+        let tweak_bytes = Zeroizing::new(*left);
+        // Surface an invalid child instead of panicking or deriving a different index.
+        let mut tweak =
+            Scalar::from_be_bytes(*tweak_bytes).map_err(|_| Bip85Error::Bip32DerivationFailed)?;
+        let child = secret.add_tweak(&tweak);
+        tweak.non_secure_erase();
+        child
+            .map(|child_secret| (child_secret, *right))
+            .map_err(|_| Bip85Error::Bip32DerivationFailed)
+    })();
+    secret.non_secure_erase();
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unit_secret() -> Result<SecretKey, Bip85Error> {
+        let mut bytes = [0; 32];
+        if let Some(last) = bytes.last_mut() {
+            *last = 1;
+        }
+        SecretKey::from_slice(&bytes).map_err(|_| Bip85Error::InvalidScalar)
+    }
+
+    #[test]
+    fn hardened_tweak_rejects_left_above_curve_order() -> Result<(), Bip85Error> {
+        let mut output = [0; 64];
+        if let Some((left, _)) = output.split_first_chunk_mut::<32>() {
+            *left = [0xff; 32];
+        }
+        assert_eq!(
+            apply_hardened_tweak(unit_secret()?, &output),
+            Err(Bip85Error::Bip32DerivationFailed)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hardened_tweak_rejects_zero_child_secret() -> Result<(), Bip85Error> {
+        let mut output = [0; 64];
+        if let Some((left, _)) = output.split_first_chunk_mut::<32>() {
+            // For a secret of 1, the negated secret is n - 1.
+            *left = unit_secret()?.negate().secret_bytes();
+        }
+        assert_eq!(
+            apply_hardened_tweak(unit_secret()?, &output),
+            Err(Bip85Error::Bip32DerivationFailed)
+        );
+        Ok(())
+    }
 
     #[test]
     fn official_bip32_child_key_vectors() -> Result<(), Bip85Error> {

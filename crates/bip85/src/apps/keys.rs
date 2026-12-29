@@ -19,7 +19,7 @@ pub(super) fn format_wif(
     let bytes = entropy
         .first_chunk::<32>()
         .ok_or(Bip85Error::InvalidLength)?;
-    validate_scalar(bytes)?;
+    let mut sk = validate_scalar(bytes)?;
     let mut payload = Zeroizing::new([0_u8; 34]);
     let [version, key @ .., compressed] = &mut *payload;
     *version = match network {
@@ -28,6 +28,7 @@ pub(super) fn format_wif(
     };
     *key = *bytes;
     *compressed = 1;
+    sk.non_secure_erase();
     Ok(Zeroizing::new(base58::encode_check(payload.as_ref())))
 }
 
@@ -38,11 +39,12 @@ pub fn derive_xprv(root: &Xpriv, index: u32) -> Result<Xpriv, Bip85Error> {
 }
 
 pub fn derive_xprv_string(root: &Xpriv, index: u32) -> Result<Zeroizing<String>, Bip85Error> {
-    derive_xprv(root, index).map(|key| encode_xprv(&key))
+    derive_xprv(root, index).map(encode_xprv)
 }
 
-pub(super) fn encode_xprv(key: &Xpriv) -> Zeroizing<String> {
+pub(super) fn encode_xprv(mut key: Xpriv) -> Zeroizing<String> {
     let payload = Zeroizing::new(key.encode());
+    key.private_key.non_secure_erase();
     Zeroizing::new(base58::encode_check(payload.as_ref()))
 }
 
@@ -62,8 +64,10 @@ pub(super) fn format_xprv(entropy: &[u8; 64], network: NetworkKind) -> Result<Xp
 
 /// Encodes a validated 32-byte secp256k1 secret key as NIP-19 `nsec` (Bech32, not Bech32m).
 pub fn nsec_encode(key: &[u8]) -> Result<Zeroizing<String>, Bip85Error> {
-    validate_scalar(key)?;
-    encode_validated_nsec(key)
+    let mut sk = validate_scalar(key)?;
+    let encoded = encode_validated_nsec(key);
+    sk.non_secure_erase();
+    encoded
 }
 
 pub(super) fn encode_validated_nsec(key: &[u8]) -> Result<Zeroizing<String>, Bip85Error> {
@@ -84,8 +88,10 @@ fn format_nostr_bytes(entropy: &[u8]) -> Result<Zeroizing<[u8; 32]>, Bip85Error>
     let key = entropy
         .first_chunk::<32>()
         .ok_or(Bip85Error::InvalidLength)?;
-    validate_scalar(key)?;
-    Ok(Zeroizing::new(*key))
+    let mut sk = validate_scalar(key)?;
+    let bytes = Zeroizing::new(*key);
+    sk.non_secure_erase();
+    Ok(bytes)
 }
 
 pub fn derive_nostr_bytes(
@@ -99,9 +105,8 @@ pub fn derive_nostr_bytes(
     format_nostr_bytes(entropy.as_ref())
 }
 
-/// Bridge compatibility entry point. Prefer [`derive_nostr_from_indices`] for zeroizing storage.
-pub fn derive_nostr(root: &Xpriv, path: &Bip85Path) -> Result<String, Bip85Error> {
-    encode_validated_nsec(derive_nostr_bytes(root, path)?.as_ref()).map(|nsec| nsec.to_string())
+pub fn derive_nostr(root: &Xpriv, path: &Bip85Path) -> Result<Zeroizing<String>, Bip85Error> {
+    encode_validated_nsec(derive_nostr_bytes(root, path)?.as_ref())
 }
 
 pub fn derive_nostr_from_indices(
@@ -109,8 +114,7 @@ pub fn derive_nostr_from_indices(
     identity: u32,
     index: u32,
 ) -> Result<Zeroizing<String>, Bip85Error> {
-    let key = derive_nostr_bytes(root, &Bip85Path::nostr(identity, index)?)?;
-    encode_validated_nsec(key.as_ref())
+    derive_nostr(root, &Bip85Path::nostr(identity, index)?)
 }
 
 #[cfg(test)]

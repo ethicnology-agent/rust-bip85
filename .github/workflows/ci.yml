@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -19,11 +23,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify matching Rust toolchains
+        shell: bash
+        run: |
+          channel() { sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$1"; }
+          workspace_channel="$(channel rust-toolchain.toml)"
+          test -n "$workspace_channel"
+          test "$workspace_channel" = "$(channel crates/bip85-ffi/rust-toolchain.toml)"
       - run: rustup component add clippy rustfmt
       - run: cargo test --locked -p bip85_extended
       - run: cargo test --locked -p bip85-ffi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo fmt --all -- --check
+      - name: Check standalone Rust tooling
+        shell: bash
+        run: |
+          for tool in codegen wasm-glue; do
+            cargo fmt --manifest-path "tools/$tool/Cargo.toml" -- --check
+            cargo clippy --locked --manifest-path "tools/$tool/Cargo.toml" --all-targets -- -D warnings
+          done
+      - run: cargo package --locked -p bip85_extended
+      - name: Check the Rust crate's MSRV
+        run: rustup toolchain install 1.88.0 --profile minimal && cargo +1.88.0 check --locked -p bip85_extended
 
   codegen:
     name: FRB generation drift
@@ -66,23 +87,30 @@ jobs:
         with:
           sdk: ${{ env.DART_SDK }}
       - name: Prepare the workspace Rust toolchain
-        run: rustup show
+        run: rustup toolchain install 1.100.0 --profile minimal
       - name: Analyze and test the Git/path layout
         working-directory: packages/bip85_entropy
         shell: bash
         run: |
           dart pub get
+          dart format --output=none --set-exit-if-changed lib test hook
           dart analyze --fatal-infos --fatal-warnings
           dart test
       - name: Analyze and test the source archive outside the checkout
         shell: bash
         run: |
           scratch="$(mktemp -d)"
-          trap 'rm -rf "$scratch" || true' EXIT
+          sentinel=packages/bip85_entropy/lib/_untracked_sentinel.dart
+          test ! -e "$sentinel"
+          trap 'rm -f "$sentinel"; rm -rf "$scratch" || true' EXIT
           stage="$scratch/stage"
           unpacked="$scratch/unpacked"
           mkdir "$unpacked"
+          printf '%s\n' '// This untracked file must not be shipped.' > "$sentinel"
           ./tools/stage_dart_package.sh "$stage"
+          rm -f "$sentinel"
+          test ! -e "$stage/lib/_untracked_sentinel.dart"
+          test -x "$stage/rust/tools/verify_wasm_reproducibility.sh"
           tar -czf "$scratch/bip85_entropy.tar.gz" -C "$stage" .
           tar -xzf "$scratch/bip85_entropy.tar.gz" -C "$unpacked"
           (
@@ -91,7 +119,17 @@ jobs:
             dart analyze --fatal-infos --fatal-warnings
             dart test
             # Pub warns about the intentional exact FRB and FRB hooks pins.
-            dart pub publish --dry-run --ignore-warnings
+            dart pub publish --dry-run --ignore-warnings 2>&1 | tee "$scratch/pub-dry-run.log"
+            awk '
+              /^Package validation found the following .*potential issue/ { warnings = 1; next }
+              /^Package validation found the following .*hint/ || /^The server may/ { warnings = 0 }
+              warnings && /^\* / {
+                if ($0 ~ /^\* Your dependency on "flutter_rust_bridge" should allow more than one version\./) frb++
+                else if ($0 ~ /^\* Your dependency on "flutter_rust_bridge_hooks" should allow more than one version\./) hooks++
+                else unexpected++
+              }
+              END { exit (frb != 1 || hooks != 1 || unexpected != 0) }
+            ' "$scratch/pub-dry-run.log"
           )
 
   mobile:
@@ -102,6 +140,12 @@ jobs:
         include:
           - os: ubuntu-latest
             target: aarch64-linux-android
+          - os: ubuntu-latest
+            target: armv7-linux-androideabi
+          - os: ubuntu-latest
+            target: x86_64-linux-android
+          - os: macos-latest
+            target: aarch64-apple-ios
           - os: macos-latest
             target: aarch64-apple-ios-sim
     runs-on: ${{ matrix.os }}
@@ -119,7 +163,7 @@ jobs:
         shell: bash
         run: rustup target add "$RUST_TARGET"
       - name: Install the pinned Android NDK
-        if: matrix.target == 'aarch64-linux-android'
+        if: contains(matrix.target, '-linux-android')
         shell: bash
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ANDROID_NDK_VERSION"'
       - run: dart pub get
@@ -128,7 +172,7 @@ jobs:
         shell: bash
         run: |
           args=("$RUST_TARGET" "$RUNNER_TEMP/bip85-mobile")
-          if [[ "$RUST_TARGET" == aarch64-linux-android ]]; then
+          if [[ "$RUST_TARGET" == *-linux-android* ]]; then
             args+=("$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION")
           fi
           dart --packages=packages/bip85_entropy/.dart_tool/package_config.json \
@@ -155,7 +199,7 @@ jobs:
           clang-14 --version
           llvm-ar-14 --version
           rustup target add wasm32-unknown-unknown
-      - name: Verify reproducible locked Wasm and glue across two source paths
+      - name: Verify reproducible locked Wasm and glue across two source paths and Cargo homes
         shell: bash
         run: |
           ./tools/verify_wasm_reproducibility.sh "$RUNNER_TEMP/bip85-repro" "$RUNNER_TEMP/bip85-web"
@@ -184,7 +228,16 @@ jobs:
           instance.invokeMain();
           </script>
           HTML
-          python3 -m http.server 8765 --bind 127.0.0.1 &
+          python3 - <<'PY' &
+          from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+          class SmokeHandler(SimpleHTTPRequestHandler):
+              def end_headers(self):
+                  self.send_header("Access-Control-Allow-Origin", "*")
+                  super().end_headers()
+
+          ThreadingHTTPServer(("127.0.0.1", 8765), SmokeHandler).serve_forever()
+          PY
           server=$!
           trap 'kill "$server"' EXIT
           for page in js wasm; do

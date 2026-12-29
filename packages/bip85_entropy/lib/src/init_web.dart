@@ -8,54 +8,108 @@ import 'frb_generated/frb_generated.dart';
 import 'models/errors.dart';
 
 const _wasmBindgenName = 'bip85_entropy_wasm_bindgen';
+const _wasmSuffix = '_bg.wasm';
 final _defaultWasmUri = Uri.parse('./bip85_ffi_bg.wasm');
 Uri? _loadedGlueUri;
+bool _loadedGlueAllowCrossOrigin = false;
+bool _gluePoisoned = false;
 
-Uri normalizeWasmUri(Uri? wasmUri) =>
-    Uri.parse(web.document.baseURI).resolveUri(wasmUri ?? _defaultWasmUri);
+Object normalizeInitPolicy(
+  Uri? wasmUri, {
+  required bool allowCrossOriginWasm,
+}) => (_resolveWasmUri(wasmUri, allowCrossOriginWasm), allowCrossOriginWasm);
 
-Future<void> initBridge(Uri? wasmUri) async {
-  final uri = normalizeWasmUri(wasmUri);
+Uri _resolveWasmUri(Uri? wasmUri, bool allowCrossOriginWasm) {
+  final String baseURI;
+  final String pageOrigin;
+  try {
+    baseURI = web.document.baseURI;
+    pageOrigin = web.window.location.origin;
+  } catch (_) {
+    throw const Bip85Exception(Bip85InitFailedError());
+  }
+
+  final Uri uri;
+  try {
+    uri = Uri.parse(baseURI).resolveUri(wasmUri ?? _defaultWasmUri);
+  } on FormatException {
+    throw const Bip85Exception(Bip85InvalidWasmUriError());
+  }
   final segments = uri.pathSegments;
-  const suffix = '_bg.wasm';
-  if (segments.isEmpty ||
-      !segments.last.endsWith(suffix) ||
+  if ((uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
       uri.hasQuery ||
-      uri.hasFragment) {
-    throw ArgumentError('Expected the URI of a wasm-bindgen _bg.wasm artifact');
+      uri.hasFragment ||
+      segments.isEmpty ||
+      !segments.last.endsWith(_wasmSuffix) ||
+      segments.last.length <= _wasmSuffix.length ||
+      (!allowCrossOriginWasm && uri.origin != pageOrigin)) {
+    throw const Bip85Exception(Bip85InvalidWasmUriError());
   }
-  final filename = segments.last;
-  final stem = filename.substring(0, filename.length - suffix.length);
-  final glueUri = uri.resolveUri(Uri(pathSegments: ['$stem.js']));
-  if (_loadedGlueUri == null) {
-    await _loadGlue(glueUri);
-    // A loaded script may have declared a global lexical binding even when
-    // it failed to export the expected function. Never evaluate it twice.
-    _loadedGlueUri = glueUri;
-  } else if (_loadedGlueUri != glueUri) {
-    throw const Bip85Exception(Bip85ConflictingInitError());
-  }
-
-  final candidate = web.window.getProperty<JSAny?>(_wasmBindgenName.toJS);
-  if (candidate == null || !candidate.isA<JSFunction>()) {
-    throw StateError('BIP85 Wasm glue did not expose its initializer');
-  }
-  final bindgen = candidate as JSFunction;
-  // FRB's default loader emits `bindgen.call(url)`, passing the URL as `this`.
-  final options = JSObject()
-    ..setProperty('module_or_path'.toJS, uri.toString().toJS);
-  final promise = bindgen.callAsFunction(null, options) as JSPromise<JSAny?>;
-  await promise.toDart;
-  // Static analysis selects the native variant of the generated conditional
-  // import; both web compilers select the web ExternalLibrary.
-  await RustLib.init(
-    // ignore: argument_type_not_assignable
-    externalLibrary: const ExternalLibrary(
-      debugInfo: 'BIP85 Wasm',
-      wasmBindgenName: _wasmBindgenName,
-    ),
-  );
+  return uri;
 }
+
+Future<void> initBridge(
+  Uri? wasmUri, {
+  required bool allowCrossOriginWasm,
+}) async {
+  try {
+    final uri = _resolveWasmUri(wasmUri, allowCrossOriginWasm);
+    final filename = uri.pathSegments.last;
+    final stem = filename.substring(0, filename.length - _wasmSuffix.length);
+    final glueUri = uri.resolveUri(Uri(pathSegments: ['$stem.js']));
+    if (_gluePoisoned) {
+      throw const Bip85Exception(Bip85InitFailedError());
+    }
+    if (_loadedGlueUri == null) {
+      if (_glueCandidate() != null) {
+        throw const Bip85Exception(Bip85InitFailedError());
+      }
+      await _loadGlue(glueUri);
+      // A script that evaluated may have created a lexical binding even if
+      // its initializer is absent. Do not evaluate another copy in that case.
+      _gluePoisoned = true;
+      final candidate = _glueCandidate();
+      if (candidate == null || !candidate.isA<JSFunction>()) {
+        throw const Bip85Exception(Bip85InitFailedError());
+      }
+      _loadedGlueUri = glueUri;
+      _loadedGlueAllowCrossOrigin = allowCrossOriginWasm;
+      _gluePoisoned = false;
+    } else if (_loadedGlueUri != glueUri ||
+        _loadedGlueAllowCrossOrigin != allowCrossOriginWasm) {
+      throw const Bip85Exception(Bip85ConflictingInitError());
+    }
+
+    final candidate = _glueCandidate();
+    if (candidate == null || !candidate.isA<JSFunction>()) {
+      throw const Bip85Exception(Bip85InitFailedError());
+    }
+    final bindgen = candidate as JSFunction;
+    // FRB's default loader emits `bindgen.call(url)`, passing the URL as `this`.
+    final options = JSObject()
+      ..setProperty('module_or_path'.toJS, uri.toString().toJS);
+    final promise = bindgen.callAsFunction(null, options) as JSPromise<JSAny?>;
+    await promise.toDart;
+    // Static analysis selects the native variant of the generated conditional
+    // import; both web compilers select the web ExternalLibrary.
+    await RustLib.init(
+      // ignore: argument_type_not_assignable
+      externalLibrary: const ExternalLibrary(
+        debugInfo: 'BIP85 Wasm',
+        wasmBindgenName: _wasmBindgenName,
+      ),
+    );
+  } on Bip85Exception {
+    rethrow;
+  } catch (_) {
+    throw const Bip85Exception(Bip85InitFailedError());
+  }
+}
+
+JSAny? _glueCandidate() =>
+    web.window.getProperty<JSAny?>(_wasmBindgenName.toJS);
 
 Future<void> _loadGlue(Uri glueUri) async {
   final script = web.HTMLScriptElement()..src = glueUri.toString();
@@ -65,15 +119,17 @@ Future<void> _loadGlue(Uri glueUri) async {
   });
   final error = script.onError.listen((_) {
     if (!ready.isCompleted) {
-      script.remove();
-      ready.completeError(StateError('Cannot load the BIP85 Wasm glue'));
+      ready.completeError(const Bip85Exception(Bip85InitFailedError()));
     }
   });
   try {
     final head = web.document.head;
-    if (head == null) throw StateError('Cannot find the document head');
+    if (head == null) throw const Bip85Exception(Bip85InitFailedError());
     head.append(script);
     await ready.future;
+  } catch (_) {
+    script.remove();
+    rethrow;
   } finally {
     await load.cancel();
     await error.cancel();

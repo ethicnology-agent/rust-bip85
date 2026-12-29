@@ -6,6 +6,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
 import 'src/frb_generated/api.dart' as wire;
 import 'src/init_io.dart' if (dart.library.js_interop) 'src/init_web.dart';
 import 'src/models/errors.dart';
+import 'src/models/errors.dart'
+    as errors
+    show maxSyncDiceRolls, maxSyncDrngReadBytes;
 import 'src/models/output.dart';
 import 'src/models/path.dart';
 import 'src/models/types.dart';
@@ -15,6 +18,9 @@ export 'src/models/errors.dart'
         Bip85Error,
         Bip85NotInitializedError,
         Bip85ConflictingInitError,
+        Bip85InvalidWasmUriError,
+        Bip85InitFailedError,
+        Bip85BridgePanicError,
         Bip85InvalidRootKeyError,
         Bip85UnsupportedKeyVersionError,
         Bip85InvalidMasterKeyMetadataError,
@@ -53,37 +59,56 @@ abstract final class Bip85 {
   static const purpose = 83696968;
   static const pathPrefix = "m/83696968'";
   static const gpgCreationTimestamp = 1231006505;
-  static const maxSyncDiceRolls = 65536;
-  static const maxSyncDrngReadBytes = 1048576;
+  static const maxSyncDiceRolls = errors.maxSyncDiceRolls;
+  static const maxSyncDrngReadBytes = errors.maxSyncDrngReadBytes;
 
   static Future<void>? _initializing;
-  static Uri? _activeWasmUri;
+  static Object? _activePolicy;
   static bool _initialized = false;
 
-  /// Calls for the same URI share the current attempt or successful result.
+  /// Calls with the same effective policy share one future in this isolate.
   ///
-  /// A different URI is rejected while initialization is pending or complete.
-  /// On Web, once the glue loads, retrying requires the same glue URI.
-  static Future<void> init({Uri? wasmUri}) {
-    final effectiveUri = normalizeWasmUri(wasmUri);
+  /// On Web, cross-origin Wasm and its JavaScript glue require explicit opt-in.
+  /// Once Web glue loads, retries must use the same policy. On native platforms
+  /// the Wasm options are ignored. Initialization errors complete the future.
+  static Future<void> init({Uri? wasmUri, bool allowCrossOriginWasm = false}) {
+    final Object? policy;
+    try {
+      policy = normalizeInitPolicy(
+        wasmUri,
+        allowCrossOriginWasm: allowCrossOriginWasm,
+      );
+    } on Bip85Exception catch (error) {
+      return Future<void>.error(error);
+    } catch (_) {
+      return Future<void>.error(
+        const Bip85Exception(Bip85InvalidWasmUriError()),
+      );
+    }
     if (_initializing case final active?) {
-      if (effectiveUri != _activeWasmUri) {
-        throw const Bip85Exception(Bip85ConflictingInitError());
+      if (policy != _activePolicy) {
+        return Future<void>.error(
+          const Bip85Exception(Bip85ConflictingInitError()),
+        );
       }
       return active;
     }
-    _activeWasmUri = effectiveUri;
-    return _initializing = _init(effectiveUri);
+    _activePolicy = policy;
+    return _initializing = _init(wasmUri, allowCrossOriginWasm);
   }
 
-  static Future<void> _init(Uri? wasmUri) async {
+  static Future<void> _init(Uri? wasmUri, bool allowCrossOriginWasm) async {
     try {
-      await initBridge(wasmUri);
+      await initBridge(wasmUri, allowCrossOriginWasm: allowCrossOriginWasm);
       _initialized = true;
-    } catch (_) {
-      _activeWasmUri = null;
+    } on Bip85Exception {
+      _activePolicy = null;
       _initializing = null;
       rethrow;
+    } catch (_) {
+      _activePolicy = null;
+      _initializing = null;
+      throw const Bip85Exception(Bip85InitFailedError());
     }
   }
 
@@ -162,8 +187,9 @@ abstract final class Bip85 {
           index: path.index,
         ),
       ),
-      Bip85RsaPath() => throw const Bip85Exception(
-        Bip85DrngOnlyApplicationError(),
+      Bip85RsaPath() => _validatePathAfterRoot(
+        xprv,
+        () => throw const Bip85Exception(Bip85DrngOnlyApplicationError()),
       ),
       Bip85CustomPath() => Bip85CustomEntropyOutput(
         deriveEntropy(xprv: xprv, path: path),
@@ -176,8 +202,8 @@ abstract final class Bip85 {
     required String path,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    return derive(xprv: xprv, path: Bip85Path.parse(path));
+    final parsed = _validatePathAfterRoot(xprv, () => Bip85Path.parse(path));
+    return derive(xprv: xprv, path: parsed);
   }
 
   static Bip85Mnemonic deriveMnemonic({
@@ -187,8 +213,7 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    checkHardenedU32(index);
+    _validatePathAfterRoot(xprv, () => checkHardenedU32(index));
     final result = _invoke(
       () => wire.deriveMnemonic(
         root: xprv,
@@ -206,15 +231,13 @@ abstract final class Bip85 {
 
   static String deriveWif({required String xprv, required int index}) {
     _requireInit();
-    _checkRootString(xprv);
-    checkHardenedU32(index);
+    _validatePathAfterRoot(xprv, () => checkHardenedU32(index));
     return _invoke(() => wire.deriveWif(root: xprv, index: index));
   }
 
   static String deriveXprv({required String xprv, required int index}) {
     _requireInit();
-    _checkRootString(xprv);
-    checkHardenedU32(index);
+    _validatePathAfterRoot(xprv, () => checkHardenedU32(index));
     return _invoke(() => wire.deriveXprv(root: xprv, index: index));
   }
 
@@ -224,8 +247,10 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.hex(numBytes: numBytes, index: index);
+    _validatePathAfterRoot(
+      xprv,
+      () => Bip85Path.hex(numBytes: numBytes, index: index),
+    );
     return _invoke(
       () => wire.deriveHex(root: xprv, numBytes: numBytes, index: index),
     );
@@ -237,8 +262,10 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.passwordBase64(length: length, index: index);
+    _validatePathAfterRoot(
+      xprv,
+      () => Bip85Path.passwordBase64(length: length, index: index),
+    );
     return _invoke(
       () => wire.derivePasswordBase64(root: xprv, length: length, index: index),
     );
@@ -250,8 +277,10 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.passwordBase85(length: length, index: index);
+    _validatePathAfterRoot(
+      xprv,
+      () => Bip85Path.passwordBase85(length: length, index: index),
+    );
     return _invoke(
       () => wire.derivePasswordBase85(root: xprv, length: length, index: index),
     );
@@ -263,8 +292,10 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.nostr(identity: identity, index: index);
+    _validatePathAfterRoot(
+      xprv,
+      () => Bip85Path.nostr(identity: identity, index: index),
+    );
     return _invoke(
       () => wire.deriveNostr(root: xprv, identity: identity, index: index),
     );
@@ -276,8 +307,10 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.nostr(identity: identity, index: index);
+    _validatePathAfterRoot(
+      xprv,
+      () => Bip85Path.nostr(identity: identity, index: index),
+    );
     return _invoke(
       () => wire.deriveNostrBytes(root: xprv, identity: identity, index: index),
     );
@@ -297,11 +330,12 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.dice(sides: sides, rolls: rolls, index: index);
-    if (rolls > maxSyncDiceRolls) {
-      throw const Bip85Exception(Bip85RollCountExceedsSyncLimitError());
-    }
+    _validatePathAfterRoot(xprv, () {
+      Bip85Path.dice(sides: sides, rolls: rolls, index: index);
+      if (rolls > maxSyncDiceRolls) {
+        throw const Bip85Exception(Bip85RollCountExceedsSyncLimitError());
+      }
+    });
     return _invoke(
       () =>
           wire.deriveDice(root: xprv, sides: sides, rolls: rolls, index: index),
@@ -315,8 +349,10 @@ abstract final class Bip85 {
     required int index,
   }) {
     _requireInit();
-    _checkRootString(xprv);
-    Bip85Path.dice(sides: sides, rolls: rolls, index: index);
+    _validatePathAfterRoot(
+      xprv,
+      () => Bip85Path.dice(sides: sides, rolls: rolls, index: index),
+    );
     return Bip85DiceReader._(
       _invoke(
         () => wire.DiceHandle.open(
@@ -378,7 +414,7 @@ T _invoke<T>(T Function() call) {
   } on String catch (code) {
     throw Bip85Exception(Bip85Error.fromWireCode(code));
   } on PanicException {
-    throw const Bip85Exception(Bip85HandlePoisonedError());
+    throw const Bip85Exception(Bip85BridgePanicError());
   }
 }
 
@@ -386,4 +422,9 @@ void _checkRootString(String xprv) {
   if (xprv.isEmpty || xprv.length > 112) {
     throw const Bip85Exception(Bip85InvalidRootKeyError());
   }
+}
+
+T _validatePathAfterRoot<T>(String xprv, T Function() buildPath) {
+  _checkRootString(xprv);
+  return buildPath();
 }

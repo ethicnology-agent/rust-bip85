@@ -220,7 +220,7 @@ pub enum Bip85Output {
     PasswordBase64(Zeroizing<String>),
     PasswordBase85(Zeroizing<String>),
     Nostr(Zeroizing<String>),
-    Dice(Vec<u32>),
+    Dice(Zeroizing<Vec<u32>>),
     CustomEntropy(Zeroizing<[u8; 64]>),
 }
 

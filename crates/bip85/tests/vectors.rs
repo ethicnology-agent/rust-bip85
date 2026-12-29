@@ -1,3 +1,8 @@
+use bip85_extended::bitcoin::{
+    NetworkKind, base58,
+    bip32::{ChildNumber, Fingerprint},
+};
+use bip85_extended::zeroize::Zeroizing;
 use bip85_extended::{
     Bip85Drng, Bip85Error, Bip85GpgSubKey, Bip85Language, Bip85Output, Bip85Path, Bip85PathKind,
     Bip85WordCount, GPG_CREATION_TIMESTAMP, HardenedIndex, MAX_HARDENED_INDEX, MAX_SYNC_DICE_ROLLS,
@@ -6,11 +11,6 @@ use bip85_extended::{
     derive_password_base64, derive_password_base85, derive_wif, derive_xprv, derive_xprv_string,
     nsec_encode, open_dice, open_drng, parse_root,
 };
-use bitcoin::{
-    NetworkKind, base58,
-    bip32::{ChildNumber, Fingerprint},
-};
-use zeroize::Zeroizing;
 
 // Public BIP-85 v2.1.1 fixture; not a production root.
 const ROOT: &str = "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaLLHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb";
@@ -88,7 +88,7 @@ fn nostr_vectors_are_original_bech32() -> Result<(), Bip85Error> {
     ] {
         let path = Bip85Path::nostr(identity, index)?;
         let nsec = derive_nostr(&root, &path)?;
-        assert_eq!(nsec, expected_nsec);
+        assert_eq!(nsec.as_str(), expected_nsec);
         assert_eq!(
             hex(derive_entropy(&root, &path)?.as_ref()),
             expected_entropy
@@ -100,10 +100,7 @@ fn nostr_vectors_are_original_bech32() -> Result<(), Bip85Error> {
             derive_nostr_from_indices(&root, identity, index)?.as_str(),
             expected_nsec
         );
-        assert_eq!(
-            derive(&root, &path)?,
-            Bip85Output::Nostr(Zeroizing::new(nsec.clone()))
-        );
+        assert_eq!(derive(&root, &path)?, Bip85Output::Nostr(nsec.clone()));
         use bech32::{Bech32, Bech32m, primitives::decode::CheckedHrpstring};
         let parsed =
             CheckedHrpstring::new::<Bech32>(&nsec).map_err(|_| Bip85Error::EncodingFailed)?;
@@ -660,8 +657,11 @@ fn official_dice_vector_and_integer_sampling_boundaries() -> Result<(), Bip85Err
         "5e41f8f5d5d9ac09a20b8a5797a3172b28c806aead00d27e36609e2dd116a59176a738804236586f668da8a51b90c708a4226d7f92259c69f64c51124b6f6cd2"
     );
     let expected = [1, 0, 0, 2, 0, 1, 5, 5, 2, 4];
-    assert_eq!(derive_dice(&root, 6, 10, 0)?, expected);
-    assert_eq!(derive(&root, &path)?, Bip85Output::Dice(expected.to_vec()));
+    assert_eq!(derive_dice(&root, 6, 10, 0)?.as_slice(), expected);
+    assert_eq!(
+        derive(&root, &path)?,
+        Bip85Output::Dice(Zeroizing::new(expected.to_vec()))
+    );
     // Independently computed with Python hashlib.shake_256 and integer MSB rejection sampling.
     for (sides, first_four) in [
         (2, [1, 0, 1, 0]),
@@ -689,7 +689,7 @@ fn official_dice_vector_and_integer_sampling_boundaries() -> Result<(), Bip85Err
         let first = reader.read_rolls(4)?;
         assert_eq!(reader.remaining_rolls(), 9);
         let second = reader.read_rolls(10)?;
-        assert_eq!([first, second].concat(), expected);
+        assert!(first.iter().chain(second.iter()).eq(expected.iter()));
         assert_eq!(reader.remaining_rolls(), 0);
         assert!(reader.is_exhausted());
         assert!(reader.read_rolls(1)?.is_empty());
@@ -714,10 +714,7 @@ fn dice_sync_cap_and_chunk_cap_do_not_truncate_or_advance() -> Result<(), Bip85E
     );
     let mut reader = open_dice(&root, 2, rolls, 0)?;
     let mut control = open_dice(&root, 2, rolls, 0)?;
-    assert_eq!(
-        reader.read_rolls(rolls),
-        Err(Bip85Error::RollCountExceedsSyncLimit)
-    );
+    assert_eq!(reader.read_rolls(rolls), Err(Bip85Error::ReadLimitExceeded));
     assert_eq!(reader.remaining_rolls(), rolls);
     let next = reader.read_rolls(MAX_SYNC_DICE_ROLLS)?;
     assert_eq!(next.len(), 65_536);
@@ -847,6 +844,7 @@ fn debug_and_display_never_render_secret_payloads() -> Result<(), Bip85Error> {
         Bip85Error::InvalidSides,
         Bip85Error::InvalidRollCount,
         Bip85Error::RollCountExceedsSyncLimit,
+        Bip85Error::ReadLimitExceeded,
         Bip85Error::InvalidGpgSubKey,
         Bip85Error::ReservedIndex,
         Bip85Error::ReservedApplicationNumber,

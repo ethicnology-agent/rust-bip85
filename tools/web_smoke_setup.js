@@ -3,6 +3,19 @@
   const otherBridge = () => { throw new Error("wrong global"); };
   globalThis.wasm_bindgen = otherBridge;
 
+  let unownedCalls = 0;
+  globalThis.bip85SmokeUnownedCalls = () => unownedCalls;
+  globalThis.bip85SmokeSetUnownedGlobal = (installed) => {
+    if (installed) {
+      globalThis.bip85_entropy_wasm_bindgen = () => {
+        unownedCalls++;
+        throw new Error("unowned BIP85 initializer");
+      };
+    } else {
+      delete globalThis.bip85_entropy_wasm_bindgen;
+    }
+  };
+
   const fetch = globalThis.fetch.bind(globalThis);
   let wasmRequests = 0;
   globalThis.fetch = (input, ...args) => {

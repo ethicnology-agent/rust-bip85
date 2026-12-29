@@ -8,16 +8,35 @@ Future<void> main(List<String> args) async {
   if (args.length != 2 && args.length != 3) {
     throw ArgumentError(
       'Usage: verify_build_hook_target.dart '
-      '<aarch64-linux-android|aarch64-apple-ios-sim> <output-dir> [ndk-dir]',
+      '<rust-target> <output-dir> [ndk-dir]',
     );
   }
   final [target, outputPath, ...extra] = args;
-  final android = target == 'aarch64-linux-android';
+  final androidTarget = switch (target) {
+    'aarch64-linux-android' => (Architecture.arm64, target, 'AArch64', true),
+    'armv7-linux-androideabi' => (
+      Architecture.arm,
+      'armv7a-linux-androideabi',
+      'ARM',
+      false,
+    ),
+    'x86_64-linux-android' => (
+      Architecture.x64,
+      target,
+      'Advanced Micro Devices X86-64',
+      true,
+    ),
+    _ => null,
+  };
+  final sdk = switch (target) {
+    'aarch64-apple-ios' => IOSSdk.iPhoneOS,
+    'aarch64-apple-ios-sim' => IOSSdk.iPhoneSimulator,
+    _ => null,
+  };
+  final android = androidTarget != null;
   if (android
       ? !Platform.isLinux || extra.length != 1
-      : target != 'aarch64-apple-ios-sim' ||
-            !Platform.isMacOS ||
-            extra.isNotEmpty) {
+      : sdk == null || !Platform.isMacOS || extra.isNotEmpty) {
     throw ArgumentError('Invalid target, host or NDK argument: $target');
   }
 
@@ -36,17 +55,19 @@ Future<void> main(List<String> args) async {
     ..setupBuildInput()
     ..addExtension(
       CodeAssetExtension(
-        targetArchitecture: Architecture.arm64,
+        targetArchitecture: androidTarget?.$1 ?? Architecture.arm64,
         targetOS: android ? OS.android : OS.iOS,
         linkModePreference: LinkModePreference.dynamic,
         android: android ? AndroidCodeConfig(targetNdkApi: 35) : null,
-        iOS: android
+        iOS: sdk == null
             ? null
             : IOSCodeConfig(
-                targetSdk: IOSSdk.iPhoneSimulator,
+                targetSdk: sdk,
                 deploymentVersion: AppleVersion(13),
               ),
-        cCompiler: android ? _androidCompiler(extra.single) : null,
+        cCompiler: androidTarget == null
+            ? null
+            : _androidCompiler(extra.single, androidTarget.$2),
       ),
     );
   input.config.setupBuild(linkingEnabled: false);
@@ -67,10 +88,11 @@ Future<void> main(List<String> args) async {
       if (Platform.environment[key] case final value?) key: value,
     'RUSTUP_AUTO_INSTALL': '0',
   };
-  if (!android) {
-    const simulator = ['--sdk', 'iphonesimulator'];
+  final simulator = sdk == IOSSdk.iPhoneSimulator;
+  if (sdk != null) {
     environment['SDKROOT'] = await _run('xcrun', [
-      ...simulator,
+      '--sdk',
+      simulator ? 'iphonesimulator' : 'iphoneos',
       '--show-sdk-path',
     ]);
     environment['IPHONEOS_DEPLOYMENT_TARGET'] = '13.0';
@@ -102,29 +124,65 @@ Future<void> main(List<String> args) async {
     throw StateError('Missing the expected bundled BIP85 code asset');
   }
   final path = file.toFilePath();
-  if (android) {
+  if (androidTarget case (_, _, final machine, final is64Bit)) {
+    final elfClass = is64Bit ? 'ELF64' : 'ELF32';
     final header = await _run('readelf', ['-h', path]);
-    if (!RegExp(r'Class:\s+ELF64').hasMatch(header) ||
+    if (!RegExp('Class: +$elfClass').hasMatch(header) ||
         !RegExp(r'Type:\s+DYN\b').hasMatch(header) ||
-        !RegExp(r'Machine:\s+AArch64').hasMatch(header)) {
-      throw StateError('Not an AArch64 ELF64 shared library:\n$header');
+        !RegExp(
+          'Machine: +${RegExp.escape(machine)}'
+          r' *$',
+          multiLine: true,
+        ).hasMatch(header)) {
+      throw StateError('Not a $machine $elfClass shared library:\n$header');
+    }
+    final sections = await _run('readelf', ['-SW', path]);
+    if (!RegExp(r'\s\.note\.android\.ident\s+NOTE\b').hasMatch(sections)) {
+      throw StateError('Missing the Android NDK ELF note: $path');
+    }
+    final symbols = await _run('readelf', ['--dyn-syms', '--wide', path]);
+    final exportedHash = RegExp(
+      r'\bFUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+frb_get_rust_content_hash\s*$',
+      multiLine: true,
+    );
+    if (!exportedHash.hasMatch(symbols)) {
+      throw StateError('Missing the exported FRB content hash: $path');
+    }
+    if (is64Bit) {
+      final headers = await _run('readelf', ['-lW', path]);
+      final loads = RegExp(
+        r'^\s*LOAD\s+[^\r\n]+',
+        multiLine: true,
+      ).allMatches(headers).map((match) => match[0] ?? '');
+      if (loads.isEmpty ||
+          loads.any((line) => !RegExp(r'\s0x4000\s*$').hasMatch(line))) {
+        throw StateError(
+          'Expected 16 KiB alignment for every LOAD segment:\n$headers',
+        );
+      }
     }
   } else {
     final architecture = await _run('xcrun', ['lipo', '-archs', path]);
-    final platform = await _run('xcrun', ['vtool', '-show-build', path]);
+    final build = await _run('xcrun', ['vtool', '-show-build', path]);
+    final platform = simulator ? 'IOSSIMULATOR' : 'IOS';
     if (architecture != 'arm64' ||
-        !RegExp(r'platform\s+IOSSIMULATOR\b').hasMatch(platform)) {
-      throw StateError('Not an arm64 iOS simulator library:\n$platform');
+        !RegExp(
+          r'platform\s+'
+          '$platform'
+          r'\b',
+        ).hasMatch(build)) {
+      throw StateError('Not an arm64 $platform library:\n$build');
     }
   }
+
   stdout.writeln('Verified $target code asset: $path');
 }
 
-CCompilerConfig _androidCompiler(String ndkPath) {
+CCompilerConfig _androidCompiler(String ndkPath, String clangTarget) {
   final bin = Directory(ndkPath).absolute.uri
       .resolve('toolchains/llvm/prebuilt/linux-x86_64/bin/');
   return CCompilerConfig(
-    compiler: bin.resolve('aarch64-linux-android35-clang'),
+    compiler: bin.resolve('${clangTarget}35-clang'),
     archiver: bin.resolve('llvm-ar'),
     linker: bin.resolve('ld.lld'),
   );

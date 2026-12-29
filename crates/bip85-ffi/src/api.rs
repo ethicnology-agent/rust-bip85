@@ -2,7 +2,7 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use bip85::{
     Bip85DiceReader, Bip85Drng, Bip85Error, Bip85Language, Bip85Path, Bip85WordCount,
-    MAX_SYNC_DICE_ROLLS, MAX_SYNC_DRNG_READ_BYTES, parse_root,
+    MAX_SYNC_DRNG_READ_BYTES, bitcoin::bip32::Xpriv, parse_root, zeroize::Zeroizing,
 };
 use flutter_rust_bridge::frb;
 
@@ -17,13 +17,25 @@ fn core_error(error: Bip85Error) -> String {
     error.code().to_owned()
 }
 
+fn with_parsed_root<T>(
+    root: &str,
+    run: impl FnOnce(&Xpriv) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut parsed_root = parse_root(root).map_err(core_error)?;
+    let result = run(&parsed_root);
+    parsed_root.private_key.non_secure_erase();
+    result
+}
+
 #[frb(sync)]
 pub fn derive_entropy(root: String, app: u32, params: Vec<u32>) -> Result<Vec<u8>, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    let path = Bip85Path::from_components(app, &params).map_err(core_error)?;
-    Ok(bip85::derive_entropy(&root, &path)
-        .map_err(core_error)?
-        .to_vec())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        let path = Bip85Path::from_components(app, &params).map_err(core_error)?;
+        Ok(bip85::derive_entropy(root, &path)
+            .map_err(core_error)?
+            .to_vec())
+    })
 }
 
 pub struct WireMnemonic {
@@ -40,77 +52,94 @@ pub fn derive_mnemonic(
     word_count: u32,
     index: u32,
 ) -> Result<WireMnemonic, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    let language = Bip85Language::from_bip85_code(language_code).map_err(core_error)?;
-    let count = Bip85WordCount::from_words(word_count).map_err(core_error)?;
-    let mnemonic = bip85::derive_mnemonic(&root, language, count, index).map_err(core_error)?;
-    Ok(WireMnemonic {
-        words: mnemonic.words().to_vec(),
-        sentence: mnemonic.sentence().to_owned(),
-        language_code: mnemonic.language().bip85_code(),
-        word_count: mnemonic.word_count().words(),
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        let language = Bip85Language::from_bip85_code(language_code).map_err(core_error)?;
+        let count = Bip85WordCount::from_words(word_count).map_err(core_error)?;
+        let mnemonic = bip85::derive_mnemonic(root, language, count, index).map_err(core_error)?;
+        Ok(WireMnemonic {
+            words: mnemonic.words().to_vec(),
+            sentence: mnemonic.sentence().to_owned(),
+            language_code: mnemonic.language().bip85_code(),
+            word_count: mnemonic.word_count().words(),
+        })
     })
 }
 
 #[frb(sync)]
 pub fn derive_wif(root: String, index: u32) -> Result<String, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    Ok(bip85::derive_wif(&root, index)
-        .map_err(core_error)?
-        .to_string())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_wif(root, index)
+            .map_err(core_error)?
+            .to_string())
+    })
 }
 
 #[frb(sync)]
 pub fn derive_xprv(root: String, index: u32) -> Result<String, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    Ok(bip85::derive_xprv_string(&root, index)
-        .map_err(core_error)?
-        .to_string())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_xprv_string(root, index)
+            .map_err(core_error)?
+            .to_string())
+    })
 }
 
 #[frb(sync)]
 pub fn derive_hex(root: String, num_bytes: u32, index: u32) -> Result<String, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    Ok(bip85::derive_hex(&root, num_bytes, index)
-        .map_err(core_error)?
-        .to_string())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_hex(root, num_bytes, index)
+            .map_err(core_error)?
+            .to_string())
+    })
 }
 
 #[frb(sync)]
 pub fn derive_password_base64(root: String, length: u32, index: u32) -> Result<String, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    Ok(bip85::derive_password_base64(&root, length, index)
-        .map_err(core_error)?
-        .to_string())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_password_base64(root, length, index)
+            .map_err(core_error)?
+            .to_string())
+    })
 }
 
 #[frb(sync)]
 pub fn derive_password_base85(root: String, length: u32, index: u32) -> Result<String, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    Ok(bip85::derive_password_base85(&root, length, index)
-        .map_err(core_error)?
-        .to_string())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_password_base85(root, length, index)
+            .map_err(core_error)?
+            .to_string())
+    })
 }
 
 #[frb(sync)]
 pub fn derive_nostr(root: String, identity: u32, index: u32) -> Result<String, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    Ok(bip85::derive_nostr_from_indices(&root, identity, index)
-        .map_err(core_error)?
-        .to_string())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_nostr_from_indices(root, identity, index)
+            .map_err(core_error)?
+            .to_string())
+    })
 }
 
 #[frb(sync)]
 pub fn derive_nostr_bytes(root: String, identity: u32, index: u32) -> Result<Vec<u8>, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    let path = Bip85Path::nostr(identity, index).map_err(core_error)?;
-    Ok(bip85::derive_nostr_bytes(&root, &path)
-        .map_err(core_error)?
-        .to_vec())
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        let path = Bip85Path::nostr(identity, index).map_err(core_error)?;
+        Ok(bip85::derive_nostr_bytes(root, &path)
+            .map_err(core_error)?
+            .to_vec())
+    })
 }
 
 #[frb(sync)]
 pub fn nsec_encode(key_bytes: Vec<u8>) -> Result<String, String> {
+    let key_bytes = Zeroizing::new(key_bytes);
     Ok(bip85::nsec_encode(&key_bytes)
         .map_err(core_error)?
         .to_string())
@@ -118,8 +147,12 @@ pub fn nsec_encode(key_bytes: Vec<u8>) -> Result<String, String> {
 
 #[frb(sync)]
 pub fn derive_dice(root: String, sides: u32, rolls: u32, index: u32) -> Result<Vec<u32>, String> {
-    let root = parse_root(&root).map_err(core_error)?;
-    bip85::derive_dice(&root, sides, rolls, index).map_err(core_error)
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |root| {
+        Ok(bip85::derive_dice(root, sides, rolls, index)
+            .map_err(core_error)?
+            .to_vec())
+    })
 }
 
 fn lock<T>(mutex: &Mutex<Option<T>>) -> Result<MutexGuard<'_, Option<T>>, String> {
@@ -152,11 +185,12 @@ pub struct DrngHandle(Mutex<Option<Bip85Drng>>);
 impl DrngHandle {
     #[frb(sync)]
     pub fn open(root: String, app: u32, params: Vec<u32>) -> Result<Self, String> {
-        let root = parse_root(&root).map_err(core_error)?;
-        let path = Bip85Path::from_components(app, &params).map_err(core_error)?;
-        Ok(Self(Mutex::new(Some(
-            bip85::open_drng(&root, &path).map_err(core_error)?,
-        ))))
+        let root = Zeroizing::new(root);
+        with_parsed_root(&root, |root| {
+            let path = Bip85Path::from_components(app, &params).map_err(core_error)?;
+            let reader = bip85::open_drng(root, &path).map_err(core_error)?;
+            Ok(Self(Mutex::new(Some(reader))))
+        })
     }
 
     // The runtime already exposes an `isDisposed` getter for its opaque pointer.
@@ -170,7 +204,7 @@ impl DrngHandle {
         let mut guard = lock(&self.0)?;
         let reader = guard.as_mut().ok_or_else(disposed)?;
         if count > MAX_SYNC_DRNG_READ_BYTES {
-            return Err("ReadLimitExceeded".to_owned());
+            return Err(core_error(Bip85Error::ReadLimitExceeded));
         }
         if count == 0 {
             return Ok(Vec::new());
@@ -192,9 +226,11 @@ pub struct DiceHandle(Mutex<Option<Bip85DiceReader>>);
 impl DiceHandle {
     #[frb(sync)]
     pub fn open(root: String, sides: u32, rolls: u32, index: u32) -> Result<Self, String> {
-        let root = parse_root(&root).map_err(core_error)?;
-        let reader = bip85::open_dice(&root, sides, rolls, index).map_err(core_error)?;
-        Ok(Self(Mutex::new(Some(reader))))
+        let root = Zeroizing::new(root);
+        with_parsed_root(&root, |root| {
+            let reader = bip85::open_dice(root, sides, rolls, index).map_err(core_error)?;
+            Ok(Self(Mutex::new(Some(reader))))
+        })
     }
 
     // The runtime already exposes an `isDisposed` getter for its opaque pointer.
@@ -220,13 +256,7 @@ impl DiceHandle {
     pub fn read_rolls(&self, max_count: u32) -> Result<Vec<u32>, String> {
         let mut guard = lock(&self.0)?;
         let reader = guard.as_mut().ok_or_else(disposed)?;
-        if max_count > MAX_SYNC_DICE_ROLLS {
-            return Err("ReadLimitExceeded".to_owned());
-        }
-        if max_count == 0 {
-            return Ok(Vec::new());
-        }
-        reader.read_rolls(max_count).map_err(core_error)
+        Ok(reader.read_rolls(max_count).map_err(core_error)?.to_vec())
     }
 
     #[frb(sync)]
