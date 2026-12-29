@@ -4,10 +4,10 @@ use bip85_extended::bitcoin::{
 };
 use bip85_extended::zeroize::Zeroizing;
 use bip85_extended::{
-    Bip85Drng, Bip85Error, Bip85GpgSubKey, Bip85Language, Bip85Output, Bip85Path, Bip85PathKind,
-    Bip85WordCount, GPG_CREATION_TIMESTAMP, HardenedIndex, MAX_HARDENED_INDEX, MAX_SYNC_DICE_ROLLS,
-    MAX_SYNC_DRNG_READ_BYTES, PURPOSE, derive, derive_dice, derive_entropy, derive_hex,
-    derive_mnemonic, derive_nostr, derive_nostr_bytes, derive_nostr_from_indices,
+    Bip85Drng, Bip85Error, Bip85GpgSubKey, Bip85Language, Bip85Mnemonic, Bip85Output, Bip85Path,
+    Bip85PathKind, Bip85WordCount, GPG_CREATION_TIMESTAMP, HardenedIndex, MAX_HARDENED_INDEX,
+    MAX_SYNC_DICE_ROLLS, MAX_SYNC_DRNG_READ_BYTES, PURPOSE, derive, derive_dice, derive_entropy,
+    derive_hex, derive_mnemonic, derive_nostr, derive_nostr_bytes, derive_nostr_from_indices,
     derive_password_base64, derive_password_base85, derive_wif, derive_xprv, derive_xprv_string,
     nsec_encode, open_dice, open_drng, parse_root,
 };
@@ -769,6 +769,53 @@ fn rsa_and_gpg_paths_are_drng_only() -> Result<(), Bip85Error> {
     }
     assert_eq!(GPG_CREATION_TIMESTAMP, 1_231_006_505);
     assert_eq!(MAX_SYNC_DRNG_READ_BYTES, 1_048_576);
+    Ok(())
+}
+
+#[test]
+fn rsa_and_gpg_entropy_and_drng_vectors() -> Result<(), Bip85Error> {
+    let root = parse_root(ROOT)?;
+    // Independently derived using BIP-32/HMAC and Python hashlib.shake_256.
+    for (path, expected_entropy, expected_drng) in [
+        (
+            "828365'/4096'/0'",
+            "12a499947a142ee3ede9c0960061383f2564b5cc569327d0dd22f7887094676f2e5d5785cd4eb683990d12209ebf6f39a5c1b5e217ea66710260e99fbe4b2be3",
+            "6e1f47ee8ac4145a0e2ff0a0fbe8ee271ab9a351a4c8c6e039d0b50f592204a399862a637c3ee3bcff64f8ed6be76af611a3aa4de534c63a68fe73975e202a48",
+        ),
+        (
+            "828365'/4096'/0'/0'",
+            "c68d6242e4c696ab0b3171101db65dd51bf20d7f8bb95b9aba14bb509cd04dbc1901219ed5753b2eb12fd2a9f777d12f41dde619aaa8ca5616db21ba5eb2bfea",
+            "8a7b749777f053c54d60f2216bc132d0507d2b54518858f531ead186d58317b98c2d18312692fc3fda97f7b40c66fd934dbd1f0a8de8a8858d01fb5f49e1c97b",
+        ),
+    ] {
+        let path = Bip85Path::parse(path)?;
+        assert_eq!(
+            hex(derive_entropy(&root, &path)?.as_ref()),
+            expected_entropy
+        );
+        let mut stream = [0; 64];
+        open_drng(&root, &path)?.read(&mut stream);
+        assert_eq!(hex(&stream), expected_drng);
+    }
+    Ok(())
+}
+
+#[test]
+fn output_variants_can_be_moved_by_value() -> Result<(), Bip85Error> {
+    let root = parse_root(ROOT)?;
+    let path = Bip85Path::bip39(Bip85Language::English, Bip85WordCount::Words12, 0)?;
+    let Bip85Output::Mnemonic(mnemonic) = derive(&root, &path)? else {
+        return Err(Bip85Error::ApplicationMismatch);
+    };
+    let mnemonic: Bip85Mnemonic = mnemonic;
+    assert_eq!(mnemonic.words().len(), 12);
+
+    let path = Bip85Path::dice(6, 10, 0)?;
+    let Bip85Output::Dice(rolls) = derive(&root, &path)? else {
+        return Err(Bip85Error::ApplicationMismatch);
+    };
+    let rolls: Zeroizing<Vec<u32>> = rolls;
+    assert_eq!(rolls.as_slice(), [1, 0, 0, 2, 0, 1, 5, 5, 2, 4]);
     Ok(())
 }
 

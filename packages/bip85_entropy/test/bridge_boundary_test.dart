@@ -42,12 +42,12 @@ void main() {
               .having(
                 (error) => error.error,
                 'error',
-                isA<Bip85HandlePoisonedError>(),
+                isA<Bip85BridgePanicError>(),
               )
               .having(
                 (error) => error.toString(),
                 'message',
-                'Bip85Exception(HandlePoisoned)',
+                'Bip85Exception(BridgePanic)',
               ),
         ),
       );

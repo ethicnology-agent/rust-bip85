@@ -273,6 +273,67 @@ impl DiceHandle {
 mod tests {
     use super::*;
 
+    // Public BIP-85 test fixture.
+    const ROOT: &str = "xprv9s21ZrQH143K2LBWUUQRFXhucrQqBpKdRRxNVq2zBqsx8HVqFk2uYo8kmbaLLHRdqtQpUm98uKfu3vca1LqdGhUtyoFnCNkfmXRyPXLjbKb";
+
+    #[test]
+    fn drng_handle_reports_contention_poison_and_disposal() -> Result<(), String> {
+        let handle = DrngHandle::open(ROOT.to_owned(), 0, vec![0])?;
+        std::thread::scope(|scope| -> Result<(), String> {
+            let guard = lock(&handle.0)?;
+            let result = scope
+                .spawn(|| handle.read(0))
+                .join()
+                .map_err(|_| "contention thread panicked")?;
+            assert_eq!(result.err().as_deref(), Some("ConcurrentAccess"));
+            drop(guard);
+            let poisoned = scope
+                .spawn(|| -> Result<(), String> {
+                    let _guard = lock(&handle.0)?;
+                    std::panic::resume_unwind(Box::new("test-only poison"))
+                })
+                .join();
+            assert!(poisoned.is_err());
+            Ok(())
+        })?;
+        assert_eq!(handle.read(0).err().as_deref(), Some("HandlePoisoned"));
+        handle.close_reader()?;
+        assert_eq!(handle.read(0).err().as_deref(), Some("DisposedHandle"));
+        Ok(())
+    }
+
+    #[test]
+    fn dice_handle_reports_contention_poison_and_disposal() -> Result<(), String> {
+        let handle = DiceHandle::open(ROOT.to_owned(), 6, 10, 0)?;
+        std::thread::scope(|scope| -> Result<(), String> {
+            let guard = lock(&handle.0)?;
+            let result = scope
+                .spawn(|| handle.read_rolls(0))
+                .join()
+                .map_err(|_| "contention thread panicked")?;
+            assert_eq!(result.err().as_deref(), Some("ConcurrentAccess"));
+            drop(guard);
+            let poisoned = scope
+                .spawn(|| -> Result<(), String> {
+                    let _guard = lock(&handle.0)?;
+                    std::panic::resume_unwind(Box::new("test-only poison"))
+                })
+                .join();
+            assert!(poisoned.is_err());
+            Ok(())
+        })?;
+        assert_eq!(
+            handle.read_rolls(0).err().as_deref(),
+            Some("HandlePoisoned")
+        );
+        handle.close_reader()?;
+        assert_eq!(
+            handle.read_rolls(0).err().as_deref(),
+            Some("DisposedHandle")
+        );
+        Ok(())
+    }
+
     #[test]
     fn lock_and_close_refuse_contention_without_changing_state() -> Result<(), String> {
         let mutex = Mutex::new(Some(7));

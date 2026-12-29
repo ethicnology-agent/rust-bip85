@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:bip85_entropy/src/models/errors.dart';
@@ -6,14 +7,16 @@ import 'package:bip85_entropy/src/models/path.dart';
 import 'package:bip85_entropy/src/models/types.dart';
 import 'package:test/test.dart';
 
-const _maxHardened = 2147483647;
-
 Matcher _throws(Bip85Error error) => throwsA(Bip85Exception(error));
 
 void main() {
   group('wire errors', () {
     const codes = <String, Bip85Error>{
+      'ConflictingInit': Bip85ConflictingInitError(),
       'NotInitialized': Bip85NotInitializedError(),
+      'InvalidWasmUri': Bip85InvalidWasmUriError(),
+      'InitFailed': Bip85InitFailedError(),
+      'BridgePanic': Bip85BridgePanicError(),
       'InvalidRootKey': Bip85InvalidRootKeyError(),
       'UnsupportedKeyVersion': Bip85UnsupportedKeyVersionError(),
       'InvalidMasterKeyMetadata': Bip85InvalidMasterKeyMetadataError(),
@@ -75,10 +78,13 @@ void main() {
   group('pre-FFI bounds', () {
     const outOfRange = [-1, 2147483648, 4294967296, 9007199254740992];
     test('maximum hardened value is allowed without a signed cast', () {
+      expect(maxHardenedIndex, 2147483647);
+      expect(maxSyncDrngReadBytes, 1048576);
+      expect(maxSyncDiceRolls, 65536);
       checkHardenedU32(0);
-      checkHardenedU32(_maxHardened);
+      checkHardenedU32(maxHardenedIndex);
       checkPositiveHardenedU32(1);
-      checkPositiveHardenedU32(_maxHardened);
+      checkPositiveHardenedU32(maxHardenedIndex);
       for (final value in outOfRange) {
         expect(
           () => checkHardenedU32(value),
@@ -96,8 +102,8 @@ void main() {
     });
 
     for (final (check, limit) in [
-      (checkDrngReadCount, 1048576),
-      (checkSyncDiceCount, 65536),
+      (checkDrngReadCount, maxSyncDrngReadBytes),
+      (checkSyncDiceCount, maxSyncDiceRolls),
     ]) {
       test('read count permits 0 and $limit, rejects outside the range', () {
         check(0);
@@ -134,7 +140,7 @@ void main() {
         expect(Bip85Language.fromBip85Code(code), language);
         expect(language.separator, code == 1 ? '\u3000' : ' ');
       }
-      for (final code in [-1, 10, _maxHardened]) {
+      for (final code in [-1, 10, maxHardenedIndex]) {
         expect(
           () => Bip85Language.fromBip85Code(code),
           _throws(const Bip85InvalidLanguageError()),
@@ -169,7 +175,7 @@ void main() {
         expect(Bip85GpgSubKey.fromCode(code), keys[code]);
         expect(keys[code].code, code);
       }
-      for (final code in [-1, 3, _maxHardened]) {
+      for (final code in [-1, 3, maxHardenedIndex]) {
         expect(
           () => Bip85GpgSubKey.fromCode(code),
           _throws(const Bip85InvalidGpgSubKeyError()),
@@ -223,7 +229,7 @@ void main() {
 
   group('path grammar', () {
     test('rooted and application-relative hardening aliases canonicalize', () {
-      final expected = Bip85Path.fromComponents(39, [0, 12, _maxHardened]);
+      final expected = Bip85Path.fromComponents(39, [0, 12, maxHardenedIndex]);
       for (final path in [
         "m/83696968'/39'/0'/12'/2147483647'",
         "m/83696968h/39H/0'/12h/2147483647H",
@@ -324,17 +330,50 @@ void main() {
       },
     );
 
+    test('large slash input preserves empty and early component errors', () {
+      final slashes = '/' * 100000;
+      for (final input in ['m/', slashes, "m/$slashes", "2'/$slashes"]) {
+        expect(
+          () => Bip85Path.parse(input),
+          _throws(const Bip85InvalidPathError()),
+        );
+      }
+      expect(
+        () => Bip85Path.parse("2'/0$slashes"),
+        _throws(const Bip85NonHardenedIndexError()),
+      );
+    });
+
+    test('classification only uses the immutable index snapshot', () {
+      for (final application in [0, 2]) {
+        final source = _ChangingIndices(1);
+        final path = Bip85Path.fromComponents(application, source);
+        expect(path.indices, [7]);
+        expect(source.reads, 1);
+        expect(() => path.indices[0] = 3, throwsUnsupportedError);
+      }
+      final oversized = _ChangingIndices(1000000);
+      expect(
+        () => Bip85Path.custom(0, oversized),
+        _throws(const Bip85DepthOverflowError()),
+      );
+      expect(oversized.reads, 0);
+    });
+
     test('custom application limits and defensive index snapshot', () {
-      final input = [0, _maxHardened];
-      final custom = Bip85Path.custom(_maxHardened, input);
+      final input = [0, maxHardenedIndex];
+      final custom = Bip85Path.custom(maxHardenedIndex, input);
       input[0] = 1;
       expect(custom, isA<Bip85CustomPath>());
-      expect(custom.indices, [0, _maxHardened]);
+      expect(custom.indices, [0, maxHardenedIndex]);
       expect(() => custom.indices[0] = 1, throwsUnsupportedError);
-      expect(custom, Bip85Path.fromComponents(_maxHardened, [0, _maxHardened]));
-      expect(custom, isNot(Bip85Path.custom(_maxHardened, input)));
-      expect(custom, isNot(Bip85Path.custom(1608, [0, _maxHardened])));
-      expect(custom, isNot(Bip85Path.custom(_maxHardened, [0])));
+      expect(
+        custom,
+        Bip85Path.fromComponents(maxHardenedIndex, [0, maxHardenedIndex]),
+      );
+      expect(custom, isNot(Bip85Path.custom(maxHardenedIndex, input)));
+      expect(custom, isNot(Bip85Path.custom(1608, [0, maxHardenedIndex])));
+      expect(custom, isNot(Bip85Path.custom(maxHardenedIndex, [0])));
       final maxDepth = Bip85Path.custom(0, List.filled(253, 1));
       expect(Bip85Path.parse(maxDepth.toCanonicalString()), maxDepth);
       expect(
@@ -448,14 +487,14 @@ void main() {
       (
         Bip85Path.rsa(
           keyBits: 0,
-          index: _maxHardened,
+          index: maxHardenedIndex,
           gpgSubKey: Bip85GpgSubKey.signature,
         ),
         "828365'/0'/2147483647'/2'",
-        [0, _maxHardened, 2],
+        [0, maxHardenedIndex, 2],
         isA<Bip85RsaPath>()
             .having((p) => p.keyBits, 'keyBits', 0)
-            .having((p) => p.index, 'index', _maxHardened)
+            .having((p) => p.index, 'index', maxHardenedIndex)
             .having((p) => p.gpgSubKey, 'gpgSubKey', Bip85GpgSubKey.signature),
       ),
     ];
@@ -591,7 +630,7 @@ void main() {
         (1, 1),
         (1, 2),
         (2, 1),
-        (_maxHardened, _maxHardened),
+        (maxHardenedIndex, maxHardenedIndex),
       ]) {
         expect(
           Bip85Path.nostr(identity: identity, index: index),
@@ -608,16 +647,16 @@ void main() {
         65535,
         65536,
         1073741824,
-        _maxHardened,
+        maxHardenedIndex,
       ]) {
         // The synchronous limit is not a grammar rule for streamed dice.
         expect(
-          Bip85Path.dice(sides: sides, rolls: _maxHardened, index: 0),
+          Bip85Path.dice(sides: sides, rolls: maxHardenedIndex, index: 0),
           isA<Bip85DicePath>(),
         );
       }
       expect(
-        Bip85Path.rsa(keyBits: _maxHardened, index: 0),
+        Bip85Path.rsa(keyBits: maxHardenedIndex, index: 0),
         isA<Bip85RsaPath>(),
       );
       for (final application in [0, 1608, 9000]) {
@@ -694,6 +733,23 @@ void main() {
         );
       });
     }
+    test('custom entropy takes exactly 64 bytes and can be wiped in place', () {
+      for (final length in [0, 2, 63, 65]) {
+        expect(
+          () => Bip85CustomEntropyOutput(Uint8List(length)),
+          _throws(const Bip85InvalidLengthError()),
+        );
+      }
+      final bytes = Uint8List(64)..[0] = 1;
+      final output = Bip85CustomEntropyOutput(bytes);
+      final copy = Bip85CustomEntropyOutput(Uint8List.fromList(bytes));
+      expect(output, copy);
+      expect(output.hashCode, copy.hashCode);
+      bytes.fillRange(0, bytes.length, 0);
+      expect(output, isNot(copy));
+      expect(output.entropy, everyElement(0));
+    });
+
     test('mnemonic sentence is opt-in, not part of diagnostics', () {
       expect(mnemonic.sentence, contains(sentinel));
       expect(mnemonic.toString(), isNot(contains(sentinel)));
@@ -703,4 +759,24 @@ void main() {
       );
     });
   });
+}
+
+final class _ChangingIndices extends ListBase<int> {
+  final int _length;
+  int reads = 0;
+
+  _ChangingIndices(this._length);
+
+  @override
+  int get length => _length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Fixed length');
+
+  @override
+  int operator [](int index) => reads++ == 0 ? 7 : -1;
+
+  @override
+  void operator []=(int index, int value) =>
+      throw UnsupportedError('Read only');
 }

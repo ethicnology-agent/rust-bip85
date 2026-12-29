@@ -34,6 +34,34 @@ final bip85Vectors = <String, void Function()>{
       }
     }
   },
+  'root parsing errors precede invalid paths and application errors': () {
+    for (final (root, code) in [
+      ('invalid-test-root', 'InvalidRootKey'),
+      (publicRootFixture, 'UnsupportedKeyVersion'),
+      (badFingerprintFixture, 'InvalidMasterKeyMetadata'),
+      (badChildFixture, 'InvalidMasterKeyMetadata'),
+    ]) {
+      _throwsCode(
+        () => Bip85.deriveHex(xprv: root, numBytes: 15, index: 0),
+        code,
+      );
+      _throwsCode(
+        () => Bip85.deriveFromPath(xprv: root, path: 'invalid'),
+        code,
+      );
+      _throwsCode(
+        () => Bip85.derive(
+          xprv: root,
+          path: Bip85Path.rsa(keyBits: 4096, index: 0),
+        ),
+        code,
+      );
+      _throwsCode(
+        () => Bip85.deriveDice(xprv: root, sides: 2, rolls: 70000, index: 0),
+        code,
+      );
+    }
+  },
   'raw entropy and the 80 + 25 byte DRNG stream': () {
     final path = Bip85Path.parse("m/83696968'/0'/0'");
     final entropy = Bip85.deriveEntropy(xprv: rootFixture, path: path);
@@ -65,6 +93,12 @@ final bip85Vectors = <String, void Function()>{
         _hex(reader.read(25)),
         'cd2dddaf1883f4e962abf4fb4b31cd28d5cf6b14f6ddcc9c19',
       );
+      final maxRead = whole.read(Bip85.maxSyncDrngReadBytes);
+      _equal(maxRead.length, Bip85.maxSyncDrngReadBytes);
+      _equal(
+        _hex(maxRead.take(25)),
+        'cd2dddaf1883f4e962abf4fb4b31cd28d5cf6b14f6ddcc9c19',
+      );
     } finally {
       reader.dispose();
       whole.dispose();
@@ -72,6 +106,11 @@ final bip85Vectors = <String, void Function()>{
     reader.dispose();
     _equal(reader.isDisposed, true);
     _throwsCode(() => reader.read(0), 'DisposedHandle');
+    _throwsCode(() => reader.read(-1), 'DisposedHandle');
+    _throwsCode(
+      () => reader.read(Bip85.maxSyncDrngReadBytes + 1),
+      'DisposedHandle',
+    );
   },
   'BIP-39 word counts and localized word lists': () {
     for (final count in Bip85WordCount.values) {
@@ -344,6 +383,29 @@ final bip85Vectors = <String, void Function()>{
     }
     _equal(Bip85.gpgCreationTimestamp, 1231006505);
   },
+  'RSA and RSA-GPG entropy and DRNG match the Rust fixtures': () {
+    for (final (encoded, entropy, stream) in [
+      (
+        "828365'/4096'/0'",
+        '12a499947a142ee3ede9c0960061383f2564b5cc569327d0dd22f7887094676f2e5d5785cd4eb683990d12209ebf6f39a5c1b5e217ea66710260e99fbe4b2be3',
+        '6e1f47ee8ac4145a0e2ff0a0fbe8ee271ab9a351a4c8c6e039d0b50f592204a399862a637c3ee3bcff64f8ed6be76af611a3aa4de534c63a68fe73975e202a48',
+      ),
+      (
+        "828365'/4096'/0'/0'",
+        'c68d6242e4c696ab0b3171101db65dd51bf20d7f8bb95b9aba14bb509cd04dbc1901219ed5753b2eb12fd2a9f777d12f41dde619aaa8ca5616db21ba5eb2bfea',
+        '8a7b749777f053c54d60f2216bc132d0507d2b54518858f531ead186d58317b98c2d18312692fc3fda97f7b40c66fd934dbd1f0a8de8a8858d01fb5f49e1c97b',
+      ),
+    ]) {
+      final path = Bip85Path.parse(encoded);
+      _equal(_hex(Bip85.deriveEntropy(xprv: rootFixture, path: path)), entropy);
+      final reader = Bip85.openDrng(xprv: rootFixture, path: path);
+      try {
+        _equal(_hex(reader.read(64)), stream);
+      } finally {
+        reader.dispose();
+      }
+    }
+  },
   'Nostr official vectors, raw scalars and Bech32 nsec encoding': () {
     for (final (i, (identity, index)) in [(1, 1), (1, 2), (2, 1)].indexed) {
       final (hex, nsec) = nostrFixtures[i];
@@ -438,13 +500,11 @@ final bip85Vectors = <String, void Function()>{
       _equal(output, same);
       _equal(output.hashCode, same.hashCode);
     }
-    final bytes = Uint8List.fromList([1, 2]);
+    final bytes = Uint8List(64)..[0] = 1;
     final output = Bip85CustomEntropyOutput(bytes);
-    _equal(output, Bip85CustomEntropyOutput(Uint8List.fromList([1, 2])));
-    _equal(
-      output == Bip85CustomEntropyOutput(Uint8List.fromList([1, 3])),
-      false,
-    );
+    _equal(output, Bip85CustomEntropyOutput(Uint8List(64)..[0] = 1));
+    _equal(output == Bip85CustomEntropyOutput(Uint8List(64)..[0] = 2), false);
+    _throwsCode(() => Bip85CustomEntropyOutput(Uint8List(2)), 'InvalidLength');
   },
 };
 
