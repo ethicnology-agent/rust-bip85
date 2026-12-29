@@ -23,12 +23,15 @@ void main() {
 
   test('a new isolate initializes and derives vectors independently', () async {
     await Bip85.init();
-    await Isolate.run(() async {
+    final derived = await Isolate.run(() async {
       checkNotInitialized();
       await Bip85.init();
-      expect(Bip85.deriveWif(xprv: rootFixture, index: 0), wifFixture);
-      expect(Bip85.deriveXprv(xprv: rootFixture, index: 0), xprvFixture);
+      return (
+        Bip85.deriveWif(xprv: rootFixture, index: 0),
+        Bip85.deriveXprv(xprv: rootFixture, index: 0),
+      );
     });
+    expect(derived == (wifFixture, xprvFixture), isTrue);
   });
 
   group('BIP-85 through Native Assets', () {

@@ -24,7 +24,7 @@ Future<void> main() async {
     './_bg.wasm',
     './bip85_ffi_bg.wasm?',
     './bip85_ffi_bg.wasm#',
-    'data:/bip85_ffi_bg.wasm',
+    'ftp://example.invalid/bip85_ffi_bg.wasm',
     'https://bip85-cross-origin.invalid/bip85_ffi_bg.wasm',
   ]) {
     await _expectInitError(
