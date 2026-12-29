@@ -1,6 +1,6 @@
 # bip85_entropy
 
-Pure-Dart bindings for deterministic entropy from a BIP-32 extended private key, following [BIP-85 v2.1.1](https://github.com/bitcoin/bips/blob/79c931ea/bip-0085.mediawiki). See the [migration section](#migrating-to-210) when upgrading from `bip85_entropy` 1.0.3 or the legacy Cargokit plugin.
+Dart bindings (no Flutter SDK dependency) for deterministic entropy from a BIP-32 extended private key, following [BIP-85 v2.1.1](https://github.com/bitcoin/bips/blob/79c931ea/bip-0085.mediawiki). See the [migration section](#migrating-to-210) when upgrading from `bip85_entropy` 1.0.3 or the legacy Cargokit plugin.
 
 ## Requirements and architecture
 
@@ -121,4 +121,6 @@ Use `m/83696968'/<app>'/<child>'[/...]`. Compatibility extensions accept `h` and
 
 The Rust core wraps its own intermediate 32-byte and 64-byte secret buffers in `Zeroizing`. When `Bip85Drng` drops, `sha3 0.10.9` with `zeroize` clears the 25 Keccak sponge lanes, not the XOF `EagerBuffer` output block in `digest 0.10.7`.
 
-Local buffer clearing does not provide end-to-end erasure. The internal bytes of `bip39::Mnemonic` are not zeroized. `Bip85CustomEntropyOutput.entropy` (64 bytes) and `Bip85DiceOutput.rolls` are mutable buffers that callers can wipe. Wiping or mutating them changes the output's equality and hash code, so do not mutate these outputs while in a set or used as map keys. `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state and dependency temporaries, FRB serialization buffers, Dart GC-managed `String` and `Uint8List` values, and JS heap or Wasm linear-memory copies are not guaranteed erased. Do not log root keys or derived secrets, including raw strings or byte arrays.
+With the `zeroize` feature, `bip39 2.2.2` clears `bip39::Mnemonic`'s word-index array on drop. The Rust `Bip85Mnemonic` likewise zeroes its owned `words` and `sentence` strings on drop.
+
+Local buffer clearing does not provide end-to-end erasure. `Bip85CustomEntropyOutput.entropy` (64 bytes) and `Bip85DiceOutput.rolls` are mutable buffers that callers can wipe. Wiping or mutating them changes the output's equality and hash code, so do not mutate these outputs while in a set or used as map keys. `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state and dependency temporaries, FRB serialization buffers, Dart GC-managed `String` and `Uint8List` values, and JS heap or Wasm linear-memory copies are not guaranteed erased. Do not log root keys or derived secrets, including raw strings or byte arrays.

@@ -15,7 +15,7 @@ keywords = ["bitcoin", "bip", "bip85", "nostr"]
 
 [dependencies]
 bitcoin = "0.32.103"
-bip39 = { version = "2.2", features = ["all-languages"] }
+bip39 = { version = "2.2", features = ["all-languages", "zeroize"] }
 base64 = "0.22"
 bech32 = "0.11"
 sha3 = { version = "0.10.9", features = ["zeroize"] }

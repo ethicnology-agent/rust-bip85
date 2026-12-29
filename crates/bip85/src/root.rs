@@ -84,7 +84,7 @@ fn derive_child_secret(root: &Xpriv, path: &Bip85Path) -> Result<Zeroizing<[u8; 
         secret.non_secure_erase();
         let (child_secret, child_chain) = child?;
         secret = child_secret;
-        chain = Zeroizing::new(child_chain);
+        chain = child_chain;
     }
 
     let bytes = Zeroizing::new(secret.secret_bytes());
@@ -95,7 +95,7 @@ fn derive_child_secret(root: &Xpriv, path: &Bip85Path) -> Result<Zeroizing<[u8; 
 fn apply_hardened_tweak(
     mut secret: SecretKey,
     hmac_output: &[u8; 64],
-) -> Result<(SecretKey, [u8; 32]), Bip85Error> {
+) -> Result<(SecretKey, Zeroizing<[u8; 32]>), Bip85Error> {
     let result = (|| {
         let (left, right) = hmac_output
             .split_first_chunk::<32>()
@@ -110,7 +110,7 @@ fn apply_hardened_tweak(
         let child = secret.add_tweak(&tweak);
         tweak.non_secure_erase();
         child
-            .map(|child_secret| (child_secret, *right))
+            .map(|child_secret| (child_secret, Zeroizing::new(*right)))
             .map_err(|_| Bip85Error::Bip32DerivationFailed)
     })();
     secret.non_secure_erase();
@@ -135,10 +135,10 @@ mod tests {
         if let Some((left, _)) = output.split_first_chunk_mut::<32>() {
             *left = [0xff; 32];
         }
-        assert_eq!(
+        assert!(matches!(
             apply_hardened_tweak(unit_secret()?, &output),
             Err(Bip85Error::Bip32DerivationFailed)
-        );
+        ));
         Ok(())
     }
 
@@ -149,10 +149,10 @@ mod tests {
             // For a secret of 1, the negated secret is n - 1.
             *left = unit_secret()?.negate().secret_bytes();
         }
-        assert_eq!(
+        assert!(matches!(
             apply_hardened_tweak(unit_secret()?, &output),
             Err(Bip85Error::Bip32DerivationFailed)
-        );
+        ));
         Ok(())
     }
 

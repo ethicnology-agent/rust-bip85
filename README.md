@@ -142,6 +142,8 @@ Use the strict v2 path format for new records. For previously stored unhardened 
 
 The Rust core uses `Zeroizing` for its own intermediate 32-byte and 64-byte secret buffers, including child and Nostr secrets, HMAC output, and the DRNG seed buffer. On `Bip85Drng` drop, `sha3 0.10.9` with `zeroize` clears the 25 Keccak sponge lanes. The separate XOF `EagerBuffer` output block in `digest 0.10.7` is not cleared by that drop.
 
-This is best-effort local clearing, not end-to-end erasure. The internal bytes of `bip39::Mnemonic` are not zeroized. There is no erasure guarantee for `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state or dependency temporaries, FRB serialization buffers, Dart GC-managed `String` or `Uint8List` values, or copies on the JS heap or in Wasm linear memory. Do not log root keys, paths paired with secret material, or raw outputs; an ordinary string, byte buffer, or `Zeroizing` wrapper is not a redaction layer.
+With the `zeroize` feature, `bip39 2.2.2` clears `bip39::Mnemonic`'s word-index array on drop. The Rust `Bip85Mnemonic` likewise zeroes its owned `words` and `sentence` strings on drop.
+
+This is best-effort local clearing, not end-to-end erasure. There is no erasure guarantee for `bitcoin 0.32.103`'s `Xpriv`, `bitcoin_hashes 0.14.101`'s HMAC/SHA-512 state or dependency temporaries, FRB serialization buffers, Dart GC-managed `String` or `Uint8List` values, or copies on the JS heap or in Wasm linear memory. Do not log root keys, paths paired with secret material, or raw outputs; an ordinary string, byte buffer, or `Zeroizing` wrapper is not a redaction layer.
 
 Sponsored by [Bull Bitcoin](https://bullbitcoin.com).
