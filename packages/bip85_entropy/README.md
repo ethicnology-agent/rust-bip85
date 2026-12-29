@@ -33,9 +33,11 @@ Future<Uint8List> deriveRawEntropy(String encodedRoot) async {
 
 Serve matching `bip85_ffi.js` and `bip85_ffi_bg.wasm` from the same directory, with the Wasm file served as `application/wasm`. Use the artifacts and SHA-256 checksums from the same revision as the Dart package. The loader resolves `wasmUri` (default `./bip85_ffi_bg.wasm`) against `document.baseURI`, and resolves the matching JavaScript glue alongside it. The resolved HTTP(S) Wasm URI cannot contain credentials, a query, or a fragment and must name a non-empty `*_bg.wasm` stem.
 
-The resolved URI must match `window.location.origin` by default, even if `<base href>` points to another origin. Set `allowCrossOriginWasm: true` only for a trusted origin serving both artifacts: this loads JavaScript from that origin, and the Wasm response must permit the fetch through CORS. Native builds ignore both Web options.
+The resolved URI must match `window.location.origin` by default, even if `<base href>` points to another origin. Each asset is fetched once when needed, with `redirect: 'error'`: HTTP redirects are rejected. Set `allowCrossOriginWasm: true` only for a trusted origin serving both artifacts. Both the `.js` and `.wasm` responses must include CORS headers, and each response must come from its requested origin. Native builds ignore both Web options.
 
-Concurrent and repeated calls must use the same resolved URI and cross-origin flag. If the Wasm fetch fails after the glue loads, retry with the same options. A Web Worker has no `window`/`document` and cannot use this loader. After a DDC hot restart, reload the page before initializing again: an existing glue initializer is not assumed to belong to the restarted Dart code.
+The verified JavaScript glue runs from a temporary Blob URL, revoked immediately after evaluation. If you enforce a strict Content Security Policy, allow `blob:` in `script-src` alongside `'wasm-unsafe-eval'` for WebAssembly compilation.
+
+Concurrent and repeated calls must use the same resolved URI and cross-origin flag. If the Wasm fetch fails after the glue loads, retry with the same options. The loader rejects a pre-existing `window.bip85_entropy_wasm_bindgen` property, even if its value is `null` or `undefined`. If the loader's own initializer is replaced or deleted and that change is detected during initialization or retry, initialization fails permanently until the page reloads. A Web Worker has no `window`/`document` and cannot use this loader. After a DDC hot restart, reload the page before initializing again: an existing glue initializer is not assumed to belong to the restarted Dart code.
 
 ```dart
 import 'package:bip85_entropy/bip85_entropy.dart';

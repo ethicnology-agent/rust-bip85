@@ -18,4 +18,5 @@
 ### Packaging and Web
 
 - Web Wasm initialization requires the page's origin by default. Trusted cross-origin hosting requires explicit opt-in; initialization failures now expose typed, redacted codes.
+- Web glue and Wasm fetches reject redirects. Strict Content Security Policies must allow `blob:` in `script-src` for verified glue execution.
 - The Dart archive includes only tracked files, including the reproducible Web Wasm builder. The builder verifies identical output across source paths and Cargo homes and checks for leaked absolute paths.

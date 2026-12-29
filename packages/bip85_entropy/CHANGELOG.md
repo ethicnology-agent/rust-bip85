@@ -13,4 +13,5 @@ Unifies `bip85_entropy` 1.0.3 (`ethicnology/dart-bip85-entropy`), `bip85_extende
 
 - Adds the BIP-85 v2.1.1 application set, including streamed dice rolls and DRNG-only RSA/RSA-GPG support. Reserving a newly standardized application number in the future requires a **major semver bump** because the number was previously valid as `Custom`.
 - On Web, same-origin Wasm is required by default, with explicit opt-in for trusted cross-origin hosting. Loader failures have typed error codes without browser or FFI diagnostics.
+- Web glue and Wasm fetches reject redirects. Strict Content Security Policies must allow `blob:` in `script-src` for verified glue execution.
 - The published archive includes the reproducible Wasm builder at `./rust/tools/verify_wasm_reproducibility.sh`.
