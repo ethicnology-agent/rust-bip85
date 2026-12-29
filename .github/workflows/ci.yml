@@ -232,6 +232,18 @@ jobs:
           from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
           class SmokeHandler(SimpleHTTPRequestHandler):
+              def do_GET(self):
+                  target = {
+                      "/redirect_glue.js": "/bip85_ffi.js",
+                      "/redirect_wasm_bg.wasm": "/bip85_ffi_bg.wasm",
+                  }.get(self.path)
+                  if target:
+                      self.send_response(302)
+                      self.send_header("Location", target)
+                      self.end_headers()
+                  else:
+                      super().do_GET()
+
               def end_headers(self):
                   self.send_header("Access-Control-Allow-Origin", "*")
                   super().end_headers()
@@ -241,12 +253,15 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           for page in js wasm; do
-            url="http://127.0.0.1:8765/$page.html"
-            curl --fail --silent --show-error --retry 5 --retry-connrefused "$url" > /dev/null
-            google-chrome --headless --no-sandbox --disable-dev-shm-usage \
-              --user-data-dir="$RUNNER_TEMP/chrome-$page" --virtual-time-budget=10000 \
-              --dump-dom "$url" | tee "$page.html.log"
-            grep -q 'data-bip85-smoke="passed"' "$page.html.log"
+            for mode in normal tamper; do
+              url="http://127.0.0.1:8765/$page.html"
+              if [[ "$mode" == tamper ]]; then url="$url?mode=tamper"; fi
+              curl --fail --silent --show-error --retry 5 --retry-connrefused "$url" > /dev/null
+              google-chrome --headless --no-sandbox --disable-dev-shm-usage \
+                --user-data-dir="$RUNNER_TEMP/chrome-$page-$mode" --virtual-time-budget=10000 \
+                --dump-dom "$url" | tee "$page-$mode.log"
+              grep -q 'data-bip85-smoke="passed"' "$page-$mode.log"
+            done
           done
       - name: Upload the Web bridge and checksums
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

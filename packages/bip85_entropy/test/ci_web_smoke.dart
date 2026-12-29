@@ -6,19 +6,44 @@ import 'package:web/web.dart' as web;
 import 'support/bip85_vectors.dart';
 
 @JS()
+external int bip85SmokeGlueRequests();
+
+@JS()
 external int bip85SmokeWasmRequests();
 
 @JS()
 external bool bip85SmokeOtherGlobalUnchanged();
 
 @JS()
-external void bip85SmokeSetUnownedGlobal(bool installed);
+external bool bip85SmokeHasBindgen();
+
+@JS()
+external void bip85SmokeSetUnownedGlobal(String kind);
 
 @JS()
 external int bip85SmokeUnownedCalls();
 
+@JS()
+external void bip85SmokeReplaceBindgen();
+
+@JS()
+external void bip85SmokeRestoreBindgen();
+
+@JS()
+external int bip85SmokeTamperCalls();
+
 Future<void> main() async {
   checkNotInitialized();
+  final pageUri = Uri.parse(web.window.location.href);
+  if (pageUri.queryParameters['mode'] == 'tamper') {
+    await _checkTamper();
+  } else {
+    await _checkNormal(pageUri);
+  }
+  web.document.body?.setAttribute('data-bip85-smoke', 'passed');
+}
+
+Future<void> _checkNormal(Uri pageUri) async {
   for (final input in [
     './invalid.wasm',
     './_bg.wasm',
@@ -34,7 +59,6 @@ Future<void> main() async {
   }
   final head = web.document.head;
   if (head == null) throw StateError('Expected the document head');
-  final pageUri = Uri.parse(web.window.location.href);
   final assetBase = pageUri.resolve('./');
   final sameOriginBase = web.HTMLBaseElement()..href = assetBase.toString();
   head.append(sameOriginBase);
@@ -43,11 +67,17 @@ Future<void> main() async {
     const Bip85InitFailedError(),
   );
   checkNotInitialized();
-  if (web.document.querySelectorAll(r'script[src$="/missing.js"]').length !=
-      0) {
-    throw StateError('Failed glue script was not removed');
+  _checkLoads(glue: 0, wasm: 0);
+  await _checkUnownedGlobal('function');
+  await _checkUnownedGlobal('null');
+  await _expectInitError(
+    () => Bip85.init(wasmUri: Uri.parse('./redirect_glue_bg.wasm')),
+    const Bip85InitFailedError(),
+  );
+  if (bip85SmokeHasBindgen()) {
+    throw StateError('Redirected glue installed a BIP85 initializer');
   }
-  await _checkUnownedGlobal();
+  _checkLoads(glue: 0, wasm: 0);
   sameOriginBase.remove();
 
   // The smoke server serves both names and allows cross-origin Wasm fetches.
@@ -73,11 +103,20 @@ Future<void> main() async {
   await failed;
   checkNotInitialized();
   _checkLoads(wasm: 1);
+  if (!bip85SmokeHasBindgen()) {
+    throw StateError('Wasm redirect discarded the verified initializer');
+  }
   // The first attempt already evaluated glue, even though the bridge failed.
   await _checkConflict(other, allowCrossOriginWasm: true);
   await _checkConflict(sameOriginUri);
-  await Bip85.init(wasmUri: uri, allowCrossOriginWasm: true);
+  await _expectInitError(
+    () => Bip85.init(wasmUri: uri, allowCrossOriginWasm: true),
+    const Bip85InitFailedError(),
+  );
+  checkNotInitialized();
   _checkLoads(wasm: 2);
+  await Bip85.init(wasmUri: uri, allowCrossOriginWasm: true);
+  _checkLoads(wasm: 3);
   await _checkConflict(other, allowCrossOriginWasm: true);
   await _checkConflict(sameOriginUri);
   for (final entry in bip85Vectors.entries) {
@@ -88,23 +127,38 @@ Future<void> main() async {
     }
   }
   crossOriginBase.remove();
-  web.document.body?.setAttribute('data-bip85-smoke', 'passed');
 }
 
-Future<void> _checkUnownedGlobal() async {
-  bip85SmokeSetUnownedGlobal(true);
+Future<void> _checkUnownedGlobal(String kind) async {
+  bip85SmokeSetUnownedGlobal(kind);
   try {
     await _expectInitError(Bip85.init, const Bip85InitFailedError());
-    if (bip85SmokeUnownedCalls() != 0 ||
-        bip85SmokeWasmRequests() != 0 ||
-        web.document.querySelectorAll(r'script[src$="/bip85_ffi.js"]').length !=
-            0) {
-      throw StateError('Initialization used or replaced the unowned global');
+    if (bip85SmokeUnownedCalls() != 0) {
+      throw StateError('Initialization called the unowned global ($kind)');
     }
+    _checkLoads(glue: 0, wasm: 0);
     checkNotInitialized();
   } finally {
-    bip85SmokeSetUnownedGlobal(false);
+    bip85SmokeSetUnownedGlobal('absent');
   }
+}
+
+Future<void> _checkTamper() async {
+  await _expectInitError(Bip85.init, const Bip85InitFailedError());
+  _checkLoads(wasm: 1);
+  bip85SmokeReplaceBindgen();
+  try {
+    await _expectInitError(Bip85.init, const Bip85InitFailedError());
+    if (bip85SmokeTamperCalls() != 0) {
+      throw StateError('Initialization called the replaced initializer');
+    }
+    _checkLoads(wasm: 1);
+  } finally {
+    bip85SmokeRestoreBindgen();
+  }
+  await _expectInitError(Bip85.init, const Bip85InitFailedError());
+  _checkLoads(wasm: 1);
+  checkNotInitialized();
 }
 
 Future<void> _checkConflict(Uri uri, {bool allowCrossOriginWasm = false}) =>
@@ -132,13 +186,16 @@ Future<void> _expectInitError(
   throw StateError('Expected initialization to fail with ${expected.code}');
 }
 
-void _checkLoads({required int wasm}) {
-  if (bip85SmokeWasmRequests() != wasm ||
+void _checkLoads({int glue = 1, required int wasm}) {
+  final actualGlue = bip85SmokeGlueRequests();
+  final actualWasm = bip85SmokeWasmRequests();
+  if (actualGlue != glue ||
+      actualWasm != wasm ||
       !bip85SmokeOtherGlobalUnchanged() ||
-      web.document.querySelectorAll(r'script[src$="/bip85_ffi.js"]').length !=
-          1) {
+      web.document.querySelectorAll('script[src^="blob:"]').length != 0) {
     throw StateError(
-      'Unexpected Wasm fetch count, glue count or global binding',
+      'Expected glue/Wasm requests $glue/$wasm, got $actualGlue/$actualWasm, '
+      'or a Blob script or unrelated binding was left behind',
     );
   }
 }
