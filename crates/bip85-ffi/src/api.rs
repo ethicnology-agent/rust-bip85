@@ -28,6 +28,12 @@ fn with_parsed_root<T>(
 }
 
 #[frb(sync)]
+pub fn validate_root(root: String) -> Result<(), String> {
+    let root = Zeroizing::new(root);
+    with_parsed_root(&root, |_| Ok(()))
+}
+
+#[frb(sync)]
 pub fn derive_entropy(root: String, app: u32, params: Vec<u32>) -> Result<Vec<u8>, String> {
     let root = Zeroizing::new(root);
     with_parsed_root(&root, |root| {
@@ -40,7 +46,6 @@ pub fn derive_entropy(root: String, app: u32, params: Vec<u32>) -> Result<Vec<u8
 
 pub struct WireMnemonic {
     pub words: Vec<String>,
-    pub sentence: String,
     pub language_code: u32,
     pub word_count: u32,
 }
@@ -59,7 +64,6 @@ pub fn derive_mnemonic(
         let mnemonic = bip85::derive_mnemonic(root, language, count, index).map_err(core_error)?;
         Ok(WireMnemonic {
             words: mnemonic.words().to_vec(),
-            sentence: mnemonic.sentence().to_owned(),
             language_code: mnemonic.language().bip85_code(),
             word_count: mnemonic.word_count().words(),
         })

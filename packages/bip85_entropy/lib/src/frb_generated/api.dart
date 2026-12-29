@@ -7,9 +7,12 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `close`, `core_error`, `disposed`, `lock`
+// These functions are ignored because they are not marked as `pub`: `close`, `core_error`, `disposed`, `lock`, `with_parsed_root`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FLUTTER_RUST_BRIDGE_HANDLER`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `deref`, `initialize`
+
+void validateRoot({required String root}) =>
+    RustLib.instance.api.crateApiValidateRoot(root: root);
 
 Uint8List deriveEntropy({
   required String root,
@@ -150,23 +153,18 @@ abstract class DrngHandle implements RustOpaqueInterface {
 
 class WireMnemonic {
   final List<String> words;
-  final String sentence;
   final int languageCode;
   final int wordCount;
 
   const WireMnemonic({
     required this.words,
-    required this.sentence,
     required this.languageCode,
     required this.wordCount,
   });
 
   @override
   int get hashCode =>
-      words.hashCode ^
-      sentence.hashCode ^
-      languageCode.hashCode ^
-      wordCount.hashCode;
+      words.hashCode ^ languageCode.hashCode ^ wordCount.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -174,7 +172,6 @@ class WireMnemonic {
       other is WireMnemonic &&
           runtimeType == other.runtimeType &&
           words == other.words &&
-          sentence == other.sentence &&
           languageCode == other.languageCode &&
           wordCount == other.wordCount;
 }

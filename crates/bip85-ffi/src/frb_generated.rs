@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 566148808;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1114104998;
 
 // Section: executor
 
@@ -842,6 +842,36 @@ fn wire__crate__api__nsec_encode_impl(
         },
     )
 }
+fn wire__crate__api__validate_root_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "validate_root",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_root = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, String>((move || {
+                let output_ok = crate::api::validate_root(api_root)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 
 // Section: related_funcs
 
@@ -975,12 +1005,10 @@ impl SseDecode for crate::api::WireMnemonic {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_words = <Vec<String>>::sse_decode(deserializer);
-        let mut var_sentence = <String>::sse_decode(deserializer);
         let mut var_languageCode = <u32>::sse_decode(deserializer);
         let mut var_wordCount = <u32>::sse_decode(deserializer);
         return crate::api::WireMnemonic {
             words: var_words,
-            sentence: var_sentence,
             language_code: var_languageCode,
             word_count: var_wordCount,
         };
@@ -1036,6 +1064,7 @@ fn pde_ffi_dispatcher_sync_impl(
         19 => wire__crate__api__derive_wif_impl(ptr, rust_vec_len, data_len),
         20 => wire__crate__api__derive_xprv_impl(ptr, rust_vec_len, data_len),
         21 => wire__crate__api__nsec_encode_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__validate_root_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1077,7 +1106,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::WireMnemonic {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.words.into_into_dart().into_dart(),
-            self.sentence.into_into_dart().into_dart(),
             self.language_code.into_into_dart().into_dart(),
             self.word_count.into_into_dart().into_dart(),
         ]
@@ -1204,7 +1232,6 @@ impl SseEncode for crate::api::WireMnemonic {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<String>>::sse_encode(self.words, serializer);
-        <String>::sse_encode(self.sentence, serializer);
         <u32>::sse_encode(self.language_code, serializer);
         <u32>::sse_encode(self.word_count, serializer);
     }

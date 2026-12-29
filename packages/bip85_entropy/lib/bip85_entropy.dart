@@ -426,5 +426,11 @@ void _checkRootString(String xprv) {
 
 T _validatePathAfterRoot<T>(String xprv, T Function() buildPath) {
   _checkRootString(xprv);
-  return buildPath();
+  try {
+    return buildPath();
+  } on Bip85Exception {
+    // Successful derivations already parse the root on the Rust side.
+    _invoke(() => wire.validateRoot(root: xprv));
+    rethrow;
+  }
 }

@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 566148808;
+  int get rustContentHash => -1114104998;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -169,6 +169,8 @@ abstract class RustLibApi extends BaseApi {
   String crateApiDeriveXprv({required String root, required int index});
 
   String crateApiNsecEncode({required List<int> keyBytes});
+
+  void crateApiValidateRoot({required String root});
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_DiceHandle;
@@ -827,6 +829,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiNsecEncodeConstMeta =>
       const TaskConstMeta(debugName: "nsec_encode", argNames: ["keyBytes"]);
 
+  @override
+  void crateApiValidateRoot({required String root}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(root, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiValidateRootConstMeta,
+        argValues: [root],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiValidateRootConstMeta =>
+      const TaskConstMeta(debugName: "validate_root", argNames: ["root"]);
+
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_DiceHandle => wire
       .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDiceHandle;
@@ -967,13 +992,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WireMnemonic dco_decode_wire_mnemonic(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return WireMnemonic(
       words: dco_decode_list_String(arr[0]),
-      sentence: dco_decode_String(arr[1]),
-      languageCode: dco_decode_u_32(arr[2]),
-      wordCount: dco_decode_u_32(arr[3]),
+      languageCode: dco_decode_u_32(arr[1]),
+      wordCount: dco_decode_u_32(arr[2]),
     );
   }
 
@@ -1129,12 +1153,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   WireMnemonic sse_decode_wire_mnemonic(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_words = sse_decode_list_String(deserializer);
-    var var_sentence = sse_decode_String(deserializer);
     var var_languageCode = sse_decode_u_32(deserializer);
     var var_wordCount = sse_decode_u_32(deserializer);
     return WireMnemonic(
       words: var_words,
-      sentence: var_sentence,
       languageCode: var_languageCode,
       wordCount: var_wordCount,
     );
@@ -1316,7 +1338,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_wire_mnemonic(WireMnemonic self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_String(self.words, serializer);
-    sse_encode_String(self.sentence, serializer);
     sse_encode_u_32(self.languageCode, serializer);
     sse_encode_u_32(self.wordCount, serializer);
   }
